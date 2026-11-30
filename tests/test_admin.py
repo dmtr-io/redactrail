@@ -215,7 +215,11 @@ class AdminTests(unittest.TestCase):
         self.assertLessEqual(len(backups), 50)
 
     def test_rate_limit_returns_429(self) -> None:
-        statuses = [self.request("GET", "/api/state", self.auth()).status for _ in range(70)]
+        # Детерминированно: не зависим от скорости раннера и окна в секунду.
+        with mock.patch.object(admin_module, "RATE_LIMIT", 5):
+            statuses = [
+                self.request("GET", "/api/state", self.auth()).status for _ in range(10)
+            ]
         self.assertIn(429, statuses)
 
     def test_dashboard_does_not_expose_sessions_path(self) -> None:
