@@ -18,10 +18,16 @@ Python standard library only.
 copy policy.example.json policy.json   # local policy, never commit it
 python -m unittest discover -s tests -t .
 powershell -ExecutionPolicy Bypass -File scripts/test.ps1
+python -m compileall -q redactrail tests scripts
+python -c "import redactrail, redactrail.app, redactrail.admin, redactrail.review, redactrail.verify"
 ```
 
 `scripts/test.ps1` runs the tests and the detector benchmark gate. A pull
-request must keep it green.
+request must keep it green. CI also checks syntax (`compileall`) and imports of
+entry points; run the same commands locally.
+
+PowerShell scripts containing Cyrillic must be saved as UTF-8 **with BOM**:
+without BOM PowerShell 5.1 reads them as ANSI and breaks quoting.
 
 ## Tests and fixtures
 

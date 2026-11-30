@@ -101,9 +101,46 @@ class KeyFileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pseudonym.load_or_create_key(path)
 
+    def test_trailing_newline_accepted(self) -> None:
+        with support.scratch_dir() as tmp:
+            path = tmp / "secret.key"
+            key = b"k" * 32
+            path.write_bytes(key + b"\r\n")
+            self.assertEqual(pseudonym.load_or_create_key(path), key)
+
+    def test_long_key_rejected_instead_of_truncated(self) -> None:
+        with support.scratch_dir() as tmp:
+            path = tmp / "secret.key"
+            path.write_bytes(b"k" * 33)
+            with self.assertRaises(ValueError) as ctx:
+                pseudonym.load_or_create_key(path)
+            self.assertIn("длиннее", str(ctx.exception))
+
+    def test_concurrent_creation_keeps_one_key(self) -> None:
+        import concurrent.futures
+
+        with support.scratch_dir() as tmp:
+            for attempt in range(10):
+                path = tmp / f"state-{attempt}" / "secret.key"
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    keys = list(pool.map(lambda _: pseudonym.load_or_create_key(path), range(2)))
+                self.assertEqual(keys[0], keys[1])
+                self.assertEqual(path.read_bytes(), keys[0])
+
     def test_short_key_rejected_by_constructor(self) -> None:
         with self.assertRaises(ValueError):
             pseudonym.Pseudonymizer(b"1234567890")
+
+
+    def test_user_tokens_preserve_case(self) -> None:
+        # String и string — разные идентификаторы в коде: токены и разворот
+        # сохраняют регистр точно.
+        pseudonymizer = pseudonym.Pseudonymizer(b"k" * 32)
+        upper = pseudonymizer.token("user", "Store")
+        lower = pseudonymizer.token("user", "store")
+        self.assertNotEqual(upper, lower)
+        self.assertEqual(pseudonymizer.table([("user", "Store")]), {upper: "Store"})
+        self.assertEqual(pseudonymizer.table([("user", "store")]), {lower: "store"})
 
 
 if __name__ == "__main__":

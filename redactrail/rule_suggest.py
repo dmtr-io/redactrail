@@ -16,7 +16,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 import time
 from datetime import date
 from pathlib import Path
@@ -49,6 +53,8 @@ SAFE_SAMPLES: tuple[str, ...] = (
 #: Грубый признак катастрофического бэктрекинга.
 DANGEROUS = re.compile(r"(\([^)]*[+*][^)]*\)[+*?])|(\[[^\]]*[+*][^\]]*\][+*?])")
 ALLOWED_FLAGS = ("", "i", "m", "im", "mi")
+#: Предел на пробный прогон шаблона: дольше — считаем патологическим.
+PROBE_TIMEOUT_S = 1.0
 
 
 def _compile(pattern: str, flags: str) -> re.Pattern[str]:
@@ -63,6 +69,103 @@ def _compile(pattern: str, flags: str) -> re.Pattern[str]:
 def literal_fragments(value: str) -> list[str]:
     """Куски значения, которые нельзя вставлять в шаблон дословно."""
     return [chunk for chunk in re.findall(r"[0-9A-Za-zА-Яа-яЁё]{5,}", value)]
+
+
+#: Пробный прогон в дочернем процессе: читает request.json, пишет result.json.
+_PROBE_SCRIPT = (
+    "import json,re,sys,pathlib\n"
+    "try:\n"
+    "    request=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
+    "    bits=re.IGNORECASE if 'i' in request['flags'] else 0\n"
+    "    bits|=re.MULTILINE if 'm' in request['flags'] else 0\n"
+    "    compiled=re.compile(request['pattern'], bits)\n"
+    "    found=bool(request['value'] is not None and compiled.search(request['value']))\n"
+    "    hits=[s for s in request['samples'] if compiled.search(s)]\n"
+    "    payload={'found': found, 'hits': hits, 'error': None}\n"
+    "except Exception as error:\n"
+    "    payload={'found': False, 'hits': [], 'error': 'шаблон не проверен: '+type(error).__name__}\n"
+    "pathlib.Path(sys.argv[2]).write_text(json.dumps(payload), encoding='utf-8')\n"
+)
+
+
+def _probe_inline(pattern: str, flags: str, value: str | None) -> tuple[bool, list[str], str | None]:
+    """Запасной путь, если дочерний процесс недоступен: без таймаута."""
+    try:
+        compiled = _compile(pattern, flags)
+    except re.error as error:
+        return False, [], f"шаблон не компилируется: {error}"
+    found = bool(value is not None and compiled.search(value))
+    hits = [sample for sample in SAFE_SAMPLES if compiled.search(sample)]
+    return found, hits, None
+
+
+def _probe(pattern: str, flags: str, value: str | None) -> tuple[bool, list[str], str | None]:
+    """Проверить шаблон на примере и безопасных строках с таймаутом.
+
+    Регулярка затем выполняется на каждом запросе: патологический шаблон может
+    подвесить админку. Пробуем в отдельном процессе (обмен через файлы, без
+    каналов) и убиваем по таймауту; если процесс запустить нельзя — проверяем
+    на месте.
+    """
+    work = Path("tmp") / "probes" / f"{os.getpid()}-{time.monotonic_ns()}"
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        request_path = work / "request.json"
+        result_path = work / "result.json"
+        request_path.write_text(
+            json.dumps(
+                {
+                    "pattern": pattern,
+                    "flags": flags,
+                    "value": value,
+                    "samples": list(SAFE_SAMPLES),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-c", _PROBE_SCRIPT, str(request_path), str(result_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
+        )
+    except (OSError, ValueError):
+        return _probe_inline(pattern, flags, value)
+    deadline = time.monotonic() + PROBE_TIMEOUT_S
+    try:
+        while time.monotonic() < deadline:
+            if result_path.exists():
+                try:
+                    data = json.loads(result_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    time.sleep(0.02)
+                    continue
+                return bool(data.get("found")), list(data.get("hits") or []), data.get("error")
+            if process.poll() is not None:
+                break
+            time.sleep(0.02)
+        if process.poll() is None:
+            process.kill()
+            return (
+                False,
+                [],
+                f"шаблон не уложился в {PROBE_TIMEOUT_S:g} с: "
+                "похоже на катастрофический бэктрекинг",
+            )
+        return _probe_inline(pattern, flags, value)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            work.parent.rmdir()
+        except OSError:
+            pass
 
 
 def validate_rule(
@@ -84,16 +187,18 @@ def validate_rule(
         return f"шаблон не компилируется: {error}"
     if DANGEROUS.search(pattern):
         return "вложенные квантификаторы: риск зависания"
+    found, hits, error = _probe(pattern, flags, value)
+    if error:
+        return error
     if value is not None:
-        if not compiled.search(value):
+        if not found:
             return "шаблон не находит пример, ради которого предложен"
         lowered = pattern.casefold()
         for fragment in literal_fragments(value):
             if fragment.casefold() in lowered:
                 return "шаблон содержит значение дословно"
-    for sample in SAFE_SAMPLES:
-        if compiled.search(sample):
-            return f"шаблон ловит разрешённое: {sample}"
+    if hits:
+        return f"шаблон ловит разрешённое: {hits[0]}"
     for rule in policy.extra_rules:
         if rule.klass == klass and rule.pattern.pattern == pattern:
             return "такое правило уже есть"

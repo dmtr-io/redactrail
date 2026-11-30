@@ -23,6 +23,7 @@ import hmac
 import os
 import re
 import secrets
+import time
 import unicodedata
 from pathlib import Path
 from typing import Iterable, Mapping
@@ -91,25 +92,44 @@ def normalize_value(klass: str, value: str) -> str:
             return digits[1:]
         return digits
     text = _WHITESPACE.sub(" ", text)
+    if klass == "user":
+        # Регистр значим: `String` и `string` — разные идентификаторы в коде.
+        return text
     return text.casefold()
 
 
-def load_or_create_key(path: Path | str = DEFAULT_KEY_PATH) -> bytes:
-    """Прочитать ключ HMAC или создать его с правами только для владельца.
+def _read_key(key_path: Path) -> bytes:
+    data = key_path.read_bytes().rstrip(b"\r\n")
+    if len(data) < KEY_BYTES:
+        raise ValueError(f"ключ {key_path} повреждён: {len(data)} байт вместо {KEY_BYTES}")
+    if len(data) > KEY_BYTES:
+        raise ValueError(
+            f"ключ {key_path} длиннее {KEY_BYTES} байт: удалите лишние байты "
+            "(иначе все псевдонимы сменятся)"
+        )
+    return data
 
-    Файл пишется атомарно: сначала во временный файл рядом, затем переименование.
-    На Windows `chmod` управляет только признаком «только чтение», поэтому ACL
-    выставляется отдельно (это делает `run.ps1` на этапе эксплуатации); здесь
-    файл всё равно лежит вне репозитория и закрыт `.gitignore`.
+
+def _read_key_retry(key_path: Path) -> bytes:
+    """Прочитать ключ, пережидая запись параллельным процессом."""
+    for _ in range(50):
+        try:
+            return _read_key(key_path)
+        except ValueError:
+            time.sleep(0.02)
+    return _read_key(key_path)
+
+
+def load_or_create_key(path: Path | str = DEFAULT_KEY_PATH) -> bytes:
+    """Прочитать ключ HMAC или создать его атомарно (эксклюзивно).
+
+    Создание через `O_EXCL`: при параллельном старте двух процессов ключ
+    создаёт только один, второй читает уже готовый. Длинный ключ не усекается
+    молча: лишние байты — ошибка, а не смена всех псевдонимов.
     """
     key_path = Path(path)
     if key_path.exists():
-        data = key_path.read_bytes()
-        if len(data) < KEY_BYTES:
-            raise ValueError(
-                f"ключ {key_path} повреждён: {len(data)} байт вместо {KEY_BYTES}"
-            )
-        return data[:KEY_BYTES]
+        return _read_key_retry(key_path)
 
     key_path.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "posix":
@@ -119,16 +139,20 @@ def load_or_create_key(path: Path | str = DEFAULT_KEY_PATH) -> bytes:
             pass
 
     key = secrets.token_bytes(KEY_BYTES)
-    temp_path = key_path.with_suffix(key_path.suffix + ".tmp")
-    descriptor = os.open(
-        temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600
-    )
+    try:
+        descriptor = os.open(
+            key_path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
+    except FileExistsError:
+        # Параллельный процесс уже создал ключ: читаем его.
+        return _read_key_retry(key_path)
     try:
         os.write(descriptor, key)
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
-    os.replace(temp_path, key_path)
     return key
 
 
@@ -158,6 +182,20 @@ class Pseudonymizer:
             hashlib.sha256,
         ).hexdigest()
         return f"[[{prefix}_{digest[:TOKEN_HEX].upper()}]]"
+
+    def value_hash(self, klass: str, value: str) -> str:
+        """Короткий ключевой отпечаток значения для журнала блокировок.
+
+        HMAC, а не голый sha256: пароли и короткие токены не должны
+        перебираться по журналу — без ключа отпечаток не проверить.
+        """
+        digest = hmac.new(
+            self._key,
+            f"{klass}\x00{value}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return digest[:16]
+
 
     def table(self, pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
         """Таблица запроса «токен → исходное значение» для разворота в `tool_use`.

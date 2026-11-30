@@ -11,7 +11,7 @@
 структуры блокирует. Работает без внешних зависимостей, только стандартная
 библиотека Python.
 
-> **Статус: 0.1.0, beta.** Область — только DeepSeek Harness. Windows-first.
+> **Статус: 0.1.53, beta.** Область — только DeepSeek Harness. Windows-first.
 > Это не DLP и не юридическая гарантия: эвристики, локальные словари и правила.
 
 ## Установка (Windows)
@@ -59,6 +59,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 - **Блокировка структуры**: неизвестные поля, блоки, документы, изображения,
   слишком большие запросы — отказ, а не «пропустить на всякий случай».
 - **Разворот псевдонимов** в ответе: текст (включая `thinking`) и `tool_use`.
+  Если в `tool_use` остался неразвёрнутый токен, ответ блокируется (502):
+  инструмент не должен получить заглушку вместо значения.
 - **Кеш детекции**: повторная история не сканируется заново.
 - **Нормализация**: zero-width, bidi и полноширинные глифы не обходят правила.
 - **Админка и аудит**: очередь предложений, правила, журналы; локальная модель
@@ -89,6 +91,13 @@ python -m redactrail.app
 ```
 
 Проверка: `http://127.0.0.1:8787/health` → `{"status": "ok", "mode": "strict"}`.
+
+Меню управления (запуск, остановка, перезапуск, статус, логи, админка,
+автозапуск, удаление) — `.\menu.cmd`. Для скриптов те же действия доступны как
+`powershell -ExecutionPolicy Bypass -File .\menu.ps1 -Action status`
+(`start`, `stop`, `restart`, `logs`, `admin`, `autostart`, `noautostart`,
+`uninstall`). Только прокси без админки: `.\run.cmd` или `.\run.ps1`
+(`-Port`, `-Mode audit`).
 
 Подключение DSH: в профиле (`profiles/desktop/cordis.patch.yml`) у
 `llm-deepseek-account` задать:
@@ -121,14 +130,27 @@ powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -NoAudit
 | `actions` | `mask` / `block` / `allow` для класса |
 | `markers` | фразы-маркеры конфиденциальности |
 | `allow` | GUID, URL, ISO-даты, свои токены |
-| `restore` | разворачивать текст и `tool_use` |
+| `restore` | разворачивать текст и `tool_use`; `block_unresolved` — блокировать ответ, если в `tool_use` осталась заглушка (по умолчанию только предупреждение) |
 | `request` | разрешённые поля, роли и типы блоков |
-| `limits` | куски текста, размер запроса, бюджет, retention |
+| `limits` | куски текста, размер и бюджет разбора: превышение — в журнал; жёсткая блокировка по `REDACTRAIL_ENFORCE_LIMITS=1`; retention |
 | `review` | адрес и модель локального аудита |
 | `extra_rules` | дополнительные регулярки, принятые человеком |
 
 Адрес модели аудита задаётся в **Процессы → Адрес модели** или через
 `REDACTRAIL_REVIEW_URL`; в публичном примере — localhost.
+
+## Переменные окружения
+
+| Переменная | Смысл |
+|---|---|
+| `REDACTRAIL_PYTHON` | интерпретатор для `run.cmd`/установщика |
+| `REDACTRAIL_POLICY`, `REDACTRAIL_KEY`, `REDACTRAIL_AUDIT` | пути к политике, ключу, аудиту |
+| `REDACTRAIL_PORT` | порт прокси (по умолчанию 8787) |
+| `REDACTRAIL_READ_TIMEOUT` | предел ожидания тела запроса, с (30) |
+| `REDACTRAIL_STREAM_TIMEOUT` | предел ожидания строки SSE, с (60) |
+| `REDACTRAIL_STREAM_MAX_BUFFER` | предел буфера блока в стриме, байт (32 МБ) |
+| `REDACTRAIL_ENFORCE_LIMITS=1` | блокировать запрос сверх `limits.request_chars` |
+| `REDACTRAIL_REVIEW_URL` | адрес локальной модели аудита |
 
 ## Скриншоты
 
@@ -160,6 +182,9 @@ python scripts/bench_detectors.py --corpus tests/corpus/pii_bench.jsonl --gate
 - **Поставляется «как есть»**, без гарантий; используете на свой страх и риск.
   Автор не гарантирует защиту персональных данных и не несёт ответственности
   в пределах, допускаемых применимым правом.
+- В коде (файлы-исходники по `path` инструмента, блоки с `package`/`func`/`:=`)
+  селекторы `pkg.Name` не маскируются как логины — иначе агент путает
+  идентификаторы; логины внутри строковых литералов маскируются.
 
 ## Безопасность
 
@@ -171,7 +196,8 @@ python scripts/bench_detectors.py --corpus tests/corpus/pii_bench.jsonl --gate
 
 [docs/admin-ui.md](docs/admin-ui.md) · [docs/audit.md](docs/audit.md) ·
 [docs/benchmark.md](docs/benchmark.md) · [docs/rules.md](docs/rules.md) ·
-[docs/storage.md](docs/storage.md) · [docs/threat-model.md](docs/threat-model.md)
+[docs/storage.md](docs/storage.md) · [docs/threat-model.md](docs/threat-model.md) ·
+[docs/decisions/](docs/decisions/README.md) (ADR)
 
 ## Вклад
 

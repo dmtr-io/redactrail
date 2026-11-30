@@ -99,6 +99,9 @@ class Restore:
 
     text: bool = False
     tool_use: bool = True
+    #: Блокировать ответ, если в tool_use остался неразвёрнутый токен
+    #: (fail-closed). По умолчанию только предупреждение в журнал.
+    block_unresolved: bool = False
 
 
 #: Поля запроса Anthropic Messages, которые прокси умеет разбирать.
@@ -345,6 +348,8 @@ def _compile_allow(entry: Mapping[str, Any], index: int) -> AllowRule:
         compiled = re.compile(pattern)
     except re.error as error:
         raise ValueError(f"allow[{index}] ({name}): плохой шаблон: {error}") from error
+    if "(?P<" in pattern:
+        raise ValueError(f"allow[{index}] ({name}): именованные группы не поддерживаются")
     raw_precheck = entry.get("precheck", [])
     if not isinstance(raw_precheck, Sequence) or isinstance(raw_precheck, str):
         raise ValueError(f"allow[{index}]: precheck должен быть списком")
@@ -498,10 +503,15 @@ def _parse_restore(raw: Any) -> Restore:
         raise ValueError("restore должен быть объектом")
     text = raw.get("text", Restore().text)
     tool_use = raw.get("tool_use", Restore().tool_use)
-    for name, value in (("restore.text", text), ("restore.tool_use", tool_use)):
+    block_unresolved = raw.get("block_unresolved", Restore().block_unresolved)
+    for name, value in (
+        ("restore.text", text),
+        ("restore.tool_use", tool_use),
+        ("restore.block_unresolved", block_unresolved),
+    ):
         if not isinstance(value, bool):
             raise ValueError(f"{name} должен быть true или false")
-    return Restore(text=text, tool_use=tool_use)
+    return Restore(text=text, tool_use=tool_use, block_unresolved=block_unresolved)
 
 
 def _parse_request(raw: Any) -> RequestSchema:

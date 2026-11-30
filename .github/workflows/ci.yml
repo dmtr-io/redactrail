@@ -25,6 +25,10 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Use example policy
         run: Copy-Item policy.example.json policy.json
+      - name: Compile check
+        run: python -m compileall -q redactrail tests scripts
+      - name: Import smoke test
+        run: python -c "import redactrail, redactrail.app, redactrail.admin, redactrail.review, redactrail.audit_check, redactrail.verify, redactrail.rule_suggest"
       - name: Unit tests
         run: python -m unittest discover -s tests -t . -v
       - name: Detector benchmark gate

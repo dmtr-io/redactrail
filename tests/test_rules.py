@@ -187,5 +187,13 @@ class RepairLivePolicyTests(unittest.TestCase):
         self.assertEqual(policy_from_dict(merged).markers, policy.markers)
 
 
+    def test_allow_named_group_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            rules.apply_edits(
+                {},
+                {"allow": [{"name": "x", "pattern": "(?P<n>\\d+)", "classes": ["inn"]}]},
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

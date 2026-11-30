@@ -20,10 +20,16 @@ Windows-first, только стандартная библиотека Python.
 copy policy.example.json policy.json   # локальная политика, не коммитить
 python -m unittest discover -s tests -t .
 powershell -ExecutionPolicy Bypass -File scripts/test.ps1
+python -m compileall -q redactrail tests scripts
+python -c "import redactrail, redactrail.app, redactrail.admin, redactrail.review, redactrail.verify"
 ```
 
 `scripts/test.ps1` запускает тесты и гейт бенчмарка. Pull request должен
-оставлять его зелёным.
+оставлять его зелёным. CI также проверяет синтаксис (`compileall`) и импорт
+точек входа — эти же команды полезно прогнать локально.
+
+PowerShell-скрипты с кириллицей сохраняются в UTF-8 **с BOM**: PowerShell 5.1
+без BOM разбирает такой файл как ANSI и ломает кавычки.
 
 ## Тесты и фикстуры
 

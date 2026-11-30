@@ -35,6 +35,16 @@ class PersonTests(unittest.TestCase):
         # чат и логи: «пётр петрович» — это человек, хотя всё строчными
         self.assertEqual(spans("позвоните иван петрович сегодня", "person"), ["иван петрович"])
 
+    def test_lowercase_name_and_surname(self) -> None:
+        # «иван иванов» в чате: имя + фамилия строчными.
+        self.assertEqual(spans("привет, иван иванов, добрый день", "person"), ["иван иванов"])
+
+    def test_feminine_lowercase_surname_first(self) -> None:
+        self.assertEqual(spans("писала иванова ирина", "person"), ["иванова ирина"])
+
+    def test_feminine_lowercase_surname_second(self) -> None:
+        self.assertEqual(spans("иван иванова звонил", "person"), ["иван иванова"])
+
     def test_capital_name_lowercase_patronymic(self) -> None:
         self.assertEqual(spans("Звоните Иван петрович завтра", "person"), ["Иван петрович"])
 
@@ -43,6 +53,14 @@ class PersonTests(unittest.TestCase):
 
     def test_mixed_case_surname_and_name(self) -> None:
         self.assertEqual(spans("Отчёт сдал Иванов иван", "person"), ["Иванов иван"])
+
+    def test_georgy_patronymic(self) -> None:
+        text = (
+            "\u041f\u043e\u0437\u0432\u043e\u043d\u0438\u0442\u0435 "
+            "\u0418\u0432\u0430\u043d\u043e\u0432 \u0418\u0432\u0430\u043d "
+            "\u0413\u0435\u043e\u0440\u0433\u0438\u0435\u0432\u0438\u0447"
+        )
+        self.assertIn("\u0413\u0435\u043e\u0440\u0433\u0438\u0435\u0432\u0438\u0447", " ".join(spans(text, "person")))
 
     def test_single_lowercase_name_is_not_person(self) -> None:
         # одиночное строчное имя — обычное слово, маскировать нельзя

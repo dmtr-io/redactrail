@@ -6,6 +6,7 @@ import hashlib
 import json
 import sys
 import unittest
+from datetime import date
 from pathlib import Path
 
 from redactrail import review
@@ -571,7 +572,8 @@ class BlockSuggestionTests(unittest.TestCase):
     def test_skips_already_allowed_and_suggests_new(self) -> None:
         policy = load_policy()
         with support.scratch_dir() as tmp:
-            (tmp / "blocks-2026-11-19.jsonl").write_text(
+            day = date.today().isoformat()
+            (tmp / f"blocks-{day}.jsonl").write_text(
                 json.dumps(
                     {
                         "v": 1,
@@ -636,6 +638,48 @@ class IdentifierFilterTests(unittest.TestCase):
 
             report = review.run_review(root, policy, reviewer, days=7, limit=0)
             self.assertEqual(report.findings, [], "идентификаторы не должны стать находками")
+
+
+class MalformedReplyTests(unittest.TestCase):
+    def test_error_message_has_no_model_body(self) -> None:
+        # Тело ответа модели может содержать цитаты ПДн: в текст ошибки оно
+        # попадать не должно — ошибка уходит в отчёт и журнал запусков.
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        leak = "leak@example.com"
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                body = json.dumps({"error": "цитата: " + leak}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        import threading
+
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            reviewer = review.LocalReviewer(
+                f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions",
+                "test-model",
+            )
+            with self.assertRaises(review.ReviewError) as ctx:
+                reviewer.ask_json("текст")
+            message = str(ctx.exception)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertNotIn(leak, message)
+        self.assertIn("ответ модели", message)
 
 
 if __name__ == "__main__":

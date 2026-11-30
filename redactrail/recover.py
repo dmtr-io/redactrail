@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
@@ -64,8 +65,23 @@ class Recovered:
     matches: tuple[Match, ...] = ()
 
 
-def _digest(value: str) -> str:
+def _digest(value: str, klass: str = "", key: bytes | None = None) -> str:
+    if key is not None:
+        return hmac.new(
+            key, f"{klass}\x00{value}".encode("utf-8"), hashlib.sha256
+        ).hexdigest()[:16]
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+def _matches(piece: str, digest: str, klass: str, key: bytes | None) -> bool:
+    """Совпал ли отпечаток: новый ключевой или старый бессолевой.
+
+    Журналы до перехода на HMAC хранят sha256: их читаем по-старому, пока
+    записи не удалит retention.
+    """
+    if key is not None and _digest(piece, klass, key) == digest:
+        return True
+    return _digest(piece) == digest
 
 
 def _needle(record: Mapping[str, Any]) -> tuple[str, int]:
@@ -102,15 +118,18 @@ def session_files(root: Path, record: Mapping[str, Any] | None = None) -> list[P
 
 
 def _context(text: str, start: int, end: int, policy: Policy) -> str:
-    """Окно вокруг находки: остальные находки заменены метками классов."""
+    """Окно вокруг находки: все находки заменены метками классов.
+
+    Метки ставятся и на саму искомую фразу: значение возвращается отдельным
+    полем, а в контексте остаются только классы — меньше риска показать
+    соседние ПДн.
+    """
     low = max(0, start - CONTEXT_RADIUS)
     high = min(len(text), end + CONTEXT_RADIUS)
     piece = text[low:high]
     pieces: list[str] = []
     cursor = 0
     for finding in scan.detect(piece, policy):
-        if finding.start == start - low and finding.end == end - low:
-            continue
         if finding.start < cursor:
             continue
         pieces.append(piece[cursor : finding.start])
@@ -131,6 +150,7 @@ def find_phrase(
     record: Mapping[str, Any],
     sessions_root: Path | str,
     policy: Policy,
+    key: bytes | None = None,
     *,
     max_chars: int = DEFAULT_MAX_CHARS,
     max_matches: int = 3,
@@ -142,6 +162,7 @@ def find_phrase(
     причина, по которой значение не показано.
     """
     digest, length = _needle(record)
+    klass = str(record.get("class") or "")
     if not digest or length <= 0:
         raise RecoverError("у записи нет хеша и длины: это структурная блокировка, значения у неё нет")
     if length > MAX_PHRASE_CHARS:
@@ -192,16 +213,34 @@ def find_phrase(
         for text in texts:
             if length > len(text):
                 continue
+            if scanned >= max_chars:
+                if matches:
+                    return result()
+                raise RecoverError(
+                    f"не нашлось: просмотрено {seen} сессий, {scanned} символов — "
+                    "дальше не ищем, чтобы клик не занимал минуты"
+                )
             scanned += len(text)
+            found_by_rule = False
             for finding in scan.detect(text, policy):
-                if len(finding.value) == length and _digest(finding.value) == digest:
+                if len(finding.value) == length and _matches(finding.value, digest, klass, key):
                     value = finding.value
                     how = how or "правило"
+                    found_by_rule = True
                     if remember(session, _context(text, finding.start, finding.end, policy)):
                         return result()
+            if found_by_rule:
+                continue  # значение уже найдено правилом: перебор не нужен
             for start in range(len(text) - length + 1):
+                if start % 4096 == 0 and scanned - len(text) + start >= max_chars:
+                    if matches:
+                        return result()
+                    raise RecoverError(
+                        f"не нашлось: просмотрено {seen} сессий, {scanned} символов — "
+                        "дальше не ищем, чтобы клик не занимал минуты"
+                    )
                 piece = text[start : start + length]
-                if _digest(piece) == digest:
+                if _matches(piece, digest, klass, key):
                     value = piece
                     how = how or "перебор"
                     if remember(session, _context(text, start, start + length, policy)):

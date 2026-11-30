@@ -10,7 +10,7 @@ A local privacy proxy between **DeepSeek Harness** and the provider. It masks
 personal data, bank details and secrets in outbound requests and blocks request
 shapes it cannot parse. Standard library only.
 
-> **Status: 0.1.0, beta.** Scope: DeepSeek Harness only, Windows-first.
+> **Status: 0.1.53, beta.** Scope: DeepSeek Harness only, Windows-first.
 > This is not a DLP product and not a compliance guarantee.
 
 ## Installation (Windows)
@@ -90,6 +90,21 @@ Everything lives in `policy.json` (see [policy.example.json](policy.example.json
 `limits`, `review` and `extra_rules`. The model endpoint is a setting
 (**Processes → Model endpoint** or `REDACTRAIL_REVIEW_URL`), localhost by
 default.
+
+`restore.block_unresolved: true` makes the proxy reject a response that still
+contains a pseudonym in `tool_use` (default: log only). `limits` are advisory by
+default; `REDACTRAIL_ENFORCE_LIMITS=1` makes `limits.request_chars` hard.
+Transport timeouts: `REDACTRAIL_READ_TIMEOUT` (30 s), `REDACTRAIL_STREAM_TIMEOUT`
+(60 s), stream buffer cap `REDACTRAIL_STREAM_MAX_BUFFER` (32 MB).
+
+Source files and `tool_result` are treated as code: selectors outside string
+literals are not masked as logins, so the agent does not get pseudonyms instead
+of identifiers.
+
+## Control menu
+
+`.\menu.cmd` (or `.\menu.ps1 -Action status`) starts/stops/restarts the proxy,
+shows logs, opens the admin UI, toggles autostart and uninstalls.
 
 ## Screenshots
 

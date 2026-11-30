@@ -181,6 +181,30 @@ class RestartProxyTests(unittest.TestCase):
         self.assertGreaterEqual(clock.now, 2)
 
 
+class StopProcessTests(unittest.TestCase):
+    def test_kills_only_redactrail_process(self) -> None:
+        command = '"python.exe" -m redactrail.app --root .'
+        with mock.patch.object(services, "_powershell", return_value=completed(0, command)), (
+            mock.patch.object(services, "_run", return_value=completed(0))
+        ) as run:
+            self.assertTrue(services.stop_process(4242))
+        run.assert_called_once_with(["taskkill", "/PID", "4242", "/T", "/F"])
+
+    def test_refuses_foreign_process(self) -> None:
+        with mock.patch.object(
+            services, "_powershell", return_value=completed(0, '"notepad.exe"')
+        ), mock.patch.object(services, "_run") as run:
+            self.assertFalse(services.stop_process(4242))
+        run.assert_not_called()
+
+    def test_unknown_pid_is_refused(self) -> None:
+        with mock.patch.object(services, "_powershell", return_value=completed(1)), (
+            mock.patch.object(services, "_run")
+        ) as run:
+            self.assertFalse(services.stop_process(4242))
+        run.assert_not_called()
+
+
 class RunDecodingTests(unittest.TestCase):
     """Вывод команд декодируется без падения: кодировка консоли ≠ локаль."""
 

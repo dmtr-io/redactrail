@@ -137,7 +137,7 @@ class RedactionTests(unittest.TestCase):
     def test_secret_is_not_restored(self) -> None:
         policy = load_policy()
         pseudonymizer = Pseudonymizer.from_key_file("state/secret.key")
-        secret = "api_key=sk-live-" + "A" * 24
+        secret = "api_key=sk-live-" + "A" * 24  # gitleaks:allow
         masked, table = scan.mask_text(secret, policy, pseudonymizer)
         self.assertNotIn("sk-live", masked)
         self.assertTrue(masked.startswith("[["))
@@ -149,6 +149,27 @@ class RedactionTests(unittest.TestCase):
         pseudonymizer = Pseudonymizer.from_key_file("state/secret.key")
         masked, table = scan.mask_text("Клиент Иванов Иван Иванович", policy, pseudonymizer)
         self.assertTrue(table)
+
+
+class CodeContextTests(unittest.TestCase):
+    def test_selectors_not_masked_in_code(self) -> None:
+        policy = load_policy()
+        code = "package p\n\nfunc f() {\n    y := ledger.Current\n    z := v1.Marshal(y)\n}\n"
+        self.assertNotIn("user", {f.klass for f in scan.detect(code, policy, code=True)})
+
+    def test_code_flag_changes_cache_key(self) -> None:
+        policy = load_policy()
+        text = "package p\n\nfunc f() { y := store.NewStore }"
+        scan._CACHE.clear()
+        self.assertIn("user", {f.klass for f in scan.detect(text, policy)})
+        self.assertNotIn("user", {f.klass for f in scan.detect(text, policy, code=True)})
+
+
+    def test_go_condition_is_code(self) -> None:
+        policy = load_policy()
+        self.assertTrue(scan.looks_like_code("if reverses != nil {"))
+        text = "if reverses != nil {\n    y := store.NewStore\n}"
+        self.assertNotIn("user", {f.klass for f in scan.detect(text, policy, code=True)})
 
 
 if __name__ == "__main__":

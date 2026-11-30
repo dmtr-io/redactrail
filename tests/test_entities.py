@@ -105,6 +105,9 @@ class UserPathTests(unittest.TestCase):
     def test_windows_path(self) -> None:
         self.assertEqual(values(r"файл C:\Users\user\AppData\Local\a.json", "user"), ["user"])
 
+    def test_windows_path_with_forward_slashes(self) -> None:
+        self.assertEqual(values("файл C:/Users/user/AppData/a.json", "user"), ["user"])
+
     def test_unix_path(self) -> None:
         self.assertEqual(values("файл /home/ivan/project/a.py", "user"), ["ivan"])
 
@@ -139,14 +142,14 @@ class BankDetailsTests(unittest.TestCase):
 
 class SecretTests(unittest.TestCase):
     def test_private_key(self) -> None:
-        self.assertIn("private_key", classes("-----BEGIN RSA PRIVATE KEY-----"))
+        self.assertIn("private_key", classes("-----BEGIN RSA PRIVATE KEY-----"))  # gitleaks:allow
 
     def test_tokens(self) -> None:
         samples = (
-            "AKIAIOSFODNN7EXAMPLE",
-            "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
-            "xoxb-123456789012-abcdefghij",
-            "sk_live_" + "1234567890abcdefghijklmn",
+            "AKIAIOSFODNN7EXAMPLE",  # gitleaks:allow
+            "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",  # gitleaks:allow
+            "xoxb-123456789012-abcdefghij",  # gitleaks:allow
+            "sk_live_" + "1234567890abcdefghijklmn",  # gitleaks:allow
             "AIzaSyA1234567890abcdefghijklmnopqrstuv",  # gitleaks:allow
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",  # gitleaks:allow
         )
@@ -180,6 +183,68 @@ class NonprintableTests(unittest.TestCase):
     def test_ratio(self) -> None:
         self.assertEqual(entities.nonprintable_ratio("обычный текст"), 0.0)
         self.assertGreater(entities.nonprintable_ratio("a\x00b\x01c"), 0.3)
+
+
+class PrivateKeyBlockTests(unittest.TestCase):
+    def test_full_block_is_covered(self) -> None:
+        body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" + "A" * 32
+        text = "ключ:\n-----BEGIN RSA PRIVATE KEY-----\n" + body + "\n-----END RSA PRIVATE KEY-----"  # gitleaks:allow
+        found = [f for f in findings(text) if f.klass == "private_key"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].start, text.index("-----BEGIN"))
+        self.assertEqual(found[0].end, len(text))
+        self.assertIn(body, found[0].value)
+
+    def test_begin_without_end_covers_rest(self) -> None:
+        text = "конфиг:\n-----BEGIN OPENSSH PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n"  # gitleaks:allow
+        found = [f for f in findings(text) if f.klass == "private_key"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].end, len(text))
+        self.assertIn("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", found[0].value)
+
+
+class LoginTests(unittest.TestCase):
+    """Go-селекторы не маскируются как логины: модель не путает идентификаторы."""
+
+    def test_package_selectors_are_code(self) -> None:
+        for text in (
+            "time.Date(2026, 1, 1, 0, 0, 0)",
+            "http.MethodGet",
+            "json.RawMessage",
+            "sort.Slice(rows)",
+        ):
+            with self.subTest(text=text):
+                self.assertNotIn("user", classes(text))
+
+    def test_login_is_still_masked(self) -> None:
+        self.assertIn("user", classes("Ivan.Petrov"))
+        self.assertIn("user", classes("логин: Ivan.Petrov"))
+
+
+class CodeContextTests(unittest.TestCase):
+    """В похожем на исходник тексте селекторы — код, а не логины."""
+
+    def test_any_package_selector_skipped_in_code(self) -> None:
+        text = "package main\n\nfunc f() { y := store.NewStore; z := ledger.Current }"
+        found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+        self.assertEqual(found, [])
+
+    def test_login_inside_code_string_is_masked(self) -> None:
+        text = 'package main\n\nfunc login() string { return "Ivan.Petrov" }'
+        found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+        self.assertEqual(len(found), 1)
+
+    def test_prose_login_is_masked(self) -> None:
+        findings = entities.find_entities("логин: Ivan.Petrov")
+        self.assertIn("user", {f.klass for f in findings})
+
+
+    def test_fenced_code_selectors_are_not_logins(self) -> None:
+        text = "Смотри:\n```go\ny := store.NewStore\n```\nконец"
+        found = [f for f in entities.find_entities(text) if f.klass == "user"]
+        self.assertEqual(found, [])
+        prose = "логин: Ivan.Petrov"
+        self.assertIn("user", {f.klass for f in entities.find_entities(prose)})
 
 
 if __name__ == "__main__":

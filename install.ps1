@@ -15,7 +15,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File install.ps1 -SourcePath .\dist\redactrail-0.1.0.zip -NoStart
+powershell -ExecutionPolicy Bypass -File install.ps1 -SourcePath .\dist\redactrail-0.1.53.zip -NoStart
 #>
 [CmdletBinding()]
 param(
@@ -96,6 +96,11 @@ function Install-Python {
     $url = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe"
     Write-Note "скачиваю установщик: $url"
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $installer
+    $signature = Get-AuthenticodeSignature -FilePath $installer
+    if ($signature.Status -ne "Valid" -or "$($signature.SignerCertificate.Subject)" -notmatch "Python Software Foundation") {
+        Fail "подпись установщика Python неверна (статус: $($signature.Status)). Установка остановлена: проверьте источник."
+    }
+    Write-Note "подпись установщика Python проверена"
     Write-Note "ставлю Python без прав администратора"
     $process = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
         "/quiet", "InstallAllUsers=0", "PrependPath=1", "Include_test=0",
@@ -191,13 +196,21 @@ function Stop-Existing([int]$ProxyPort) {
             ForEach-Object {
                 try {
                     $process = Get-Process -Id $_.OwningProcess -ErrorAction Stop
-                    if ($process.ProcessName -match "python") {
-                        Stop-Process -Id $_.OwningProcess -Force
+                    $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)" -ErrorAction SilentlyContinue).CommandLine
+                    # Гасим только наш прокси: чужой python на этом порту не трогаем.
+                    if ($process.ProcessName -match "python" -and $commandLine -match "redactrail|privacy-proxy") {
+                        Stop-Process -Id $process.Id -Force
                     }
                 } catch { }
             }
     }
     Start-Sleep -Milliseconds 500
+    foreach ($listenPort in @($ProxyPort, ($ProxyPort + 1))) {
+        $busy = Get-NetTCPConnection -State Listen -LocalPort $listenPort -ErrorAction SilentlyContinue
+        if ($busy) {
+            Fail "порт $listenPort занят процессом, который не удалось остановить. Закройте его вручную (taskkill /PID $($busy[0].OwningProcess) /F) и повторите установку."
+        }
+    }
 }
 
 function Start-Redactrail([string]$PythonExe, [string]$Target, [int]$ProxyPort) {

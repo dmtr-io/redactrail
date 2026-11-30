@@ -1,4 +1,4 @@
-<#
+﻿<#
 Регистрирует автозапуск единого приложения redactrail (прокси + админка).
 
     powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1

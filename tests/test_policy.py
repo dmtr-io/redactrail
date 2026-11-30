@@ -97,5 +97,19 @@ class PolicyBehaviourTests(unittest.TestCase):
         self.assertIn("private_key", Policy().mask_classes())
 
 
+    def test_allow_named_group_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            policy_from_dict(
+                {"allow": [{"name": "x", "pattern": "(?P<num>\\d+)", "classes": ["inn"]}]}
+            )
+
+
+    def test_block_unresolved_parsed(self) -> None:
+        strict = policy_from_dict({"restore": {"block_unresolved": True}})
+        self.assertTrue(strict.restore.block_unresolved)
+        default = policy_from_dict({})
+        self.assertFalse(default.restore.block_unresolved)
+
+
 if __name__ == "__main__":
     unittest.main()

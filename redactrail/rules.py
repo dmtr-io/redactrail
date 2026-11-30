@@ -220,6 +220,8 @@ def _allow(value: Any) -> list[dict]:
             re.compile(pattern)
         except re.error as error:
             raise ValueError(f"allow[{index}] ({name}): плохой шаблон: {error}") from error
+        if "(?P<" in pattern:
+            raise ValueError(f"allow[{index}] ({name}): именованные группы не поддерживаются")
         classes = _text_list(raw.get("classes", ["*"]), f"allow[{index}].classes")
         precheck = raw.get("precheck") or []
         if not isinstance(precheck, list):
@@ -272,7 +274,7 @@ def _limits(value: Any) -> dict[str, int]:
 
 def _restore(value: Any) -> dict[str, bool]:
     raw = _mapping(value, "restore")
-    unknown = set(raw) - {"text", "tool_use"}
+    unknown = set(raw) - {"text", "tool_use", "block_unresolved"}
     if unknown:
         raise ValueError(f"restore: неизвестные ключи: {', '.join(sorted(unknown))}")
     restore: dict[str, bool] = {}

@@ -44,5 +44,17 @@ class VerifyTests(unittest.TestCase):
         self.assertIn("случай", buffer.getvalue().decode("utf-8"))
 
 
+    def test_blocked_request_is_error_not_clean(self) -> None:
+        with support.scratch_dir() as tmp:
+            policy = json.loads(support.source_policy().read_text(encoding="utf-8"))
+            policy["actions"]["marker"] = "block"
+            path = tmp / "policy-block.json"
+            path.write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
+            rows = verify.run(policy_path=path, workdir=tmp / "work", mode=None)
+            errors = [row for row in rows if row.error]
+            self.assertTrue(errors, "блокировка должна быть ошибкой, а не clean")
+            self.assertTrue(all(row.error.startswith("HTTP ") for row in errors))
+
+
 if __name__ == "__main__":
     unittest.main()

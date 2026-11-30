@@ -17,6 +17,7 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1 -Purge -Force
 [CmdletBinding()]
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "redactrail"),
+    [int]$Port = 8787,
     [switch]$Purge,
     [switch]$Force
 )
@@ -49,15 +50,17 @@ if (Test-Path $autostart) {
     & powershell -NoProfile -ExecutionPolicy Bypass -File $autostart | Out-Null
 }
 
-foreach ($listenPort in @(8787, 8788)) {
+foreach ($listenPort in @($Port, ($Port + 1))) {
     Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
         Where-Object { $_.LocalPort -eq $listenPort } |
         ForEach-Object {
             try {
                 $process = Get-Process -Id $_.OwningProcess -ErrorAction Stop
-                if ($process.ProcessName -match "python") {
-                    Stop-Process -Id $_.OwningProcess -Force
-        Write-Note "остановлен процесс $($process.Id)"
+                $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)" -ErrorAction SilentlyContinue).CommandLine
+                # Гасим только наш прокси: чужой python на этом порту не трогаем.
+                if ($process.ProcessName -match "python" -and $commandLine -match "redactrail|privacy-proxy") {
+                    Stop-Process -Id $process.Id -Force
+                    Write-Note "остановлен процесс $($process.Id)"
                 }
             } catch { }
         }

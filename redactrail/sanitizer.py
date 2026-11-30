@@ -23,13 +23,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
-from . import scan
+from . import entities, scan
 from .detections import Finding, apply_mask
 from .policy import Policy
-from .pseudonym import Pseudonymizer
+from .pseudonym import PREFIXES, Pseudonymizer
 
 #: Подсказка человеку в тексте ошибки: что именно сделать.
 HINTS: dict[str, str] = {
@@ -46,6 +48,13 @@ HINTS: dict[str, str] = {
     "oversize": "слишком длинный блок текста",
     "number": "числовой аргумент похож на персональные данные",
 }
+
+#: Префиксы токенов секретов: такие токены не разворачиваются, даже если попали
+#: в таблицу (защита в глубину; в норме их там нет).
+_REDACTED_PREFIXES = tuple(
+    f"[[{PREFIXES[klass]}_" for klass in sorted(scan.REDACTED_CLASSES)
+)
+
 
 BLOCK_KEYS = frozenset({"private_key", "secret_token", "secret_assign", "marker", "blob"})
 
@@ -79,13 +88,23 @@ class BlockEvent:
     window: str
 
     @classmethod
-    def build(cls, text: str, finding: Finding, where: str, window: str) -> "BlockEvent":
-        digest = hashlib.sha256(finding.value.encode("utf-8")).hexdigest()[:16]
+    def build(
+        cls,
+        text: str,
+        finding: Finding,
+        where: str,
+        window: str,
+        digest: Callable[[str, str], str] | None = None,
+    ) -> "BlockEvent":
+        if digest is None:
+            value_hash = hashlib.sha256(finding.value.encode("utf-8")).hexdigest()[:16]
+        else:
+            value_hash = digest(finding.klass, finding.value)
         return cls(
             klass=finding.klass,
             where=where,
             value=finding.value,
-            value_hash=digest,
+            value_hash=value_hash,
             length=len(finding.value),
             window=window,
         )
@@ -102,6 +121,91 @@ class SanitizeResult:
     tokens: dict[str, set[str]] = field(default_factory=dict)
 
 
+#: Расширения исходников: содержимое такого tool_use — код, а не проза.
+_CODE_SUFFIXES = (
+    ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".java", ".cs", ".rs", ".c", ".h",
+    ".cpp", ".hpp", ".rb", ".php", ".kt", ".swift", ".sql", ".sh", ".ps1", ".lua",
+)
+
+
+def _is_source_input(value: Any) -> bool:
+    """В tool_use есть путь к файлу исходника — содержимое маскируем как код."""
+    if not isinstance(value, Mapping):
+        return False
+    for key in ("path", "file_path", "filename", "file"):
+        page = value.get(key)
+        if isinstance(page, str) and page.casefold().endswith(_CODE_SUFFIXES):
+            return True
+    return False
+
+
+#: Токен логина в тексте ответа.
+_LOGIN_TOKEN = re.compile(r"\[\[USER_[0-9A-F]{10}\]\]")
+
+
+def is_source_input(value: Any) -> bool:
+    """Публичная обёртка: tool_use пишет файл-исходник."""
+    return _is_source_input(value)
+
+
+def _source_path(value: Any) -> str:
+    if isinstance(value, Mapping):
+        for key in ("path", "file_path", "filename", "file"):
+            page = value.get(key)
+            if isinstance(page, str) and page:
+                return page
+    return ""
+
+
+def is_test_path(path: str) -> bool:
+    """Тестовые файлы: литералы-примеры токенов в них допустимы."""
+    low = path.replace("\\", "/").lower()
+    name = low.rsplit("/", 1)[-1]
+    if "/tests/" in low or low.startswith("tests/"):
+        return True
+    return (
+        name.startswith("test_")
+        or name.endswith("_test.go")
+        or name.endswith("_test.py")
+        or name.endswith("_test.rs")
+    )
+
+
+def is_protected_source(value: Any) -> bool:
+    """Файл-исходник, где заглушка вне строки — порча кода (не тест)."""
+    return _is_source_input(value) and not is_test_path(_source_path(value))
+
+
+def login_tokens_outside(value: Any) -> bool:
+    """Токен логина вне строкового литерала: в коде это подмена идентификатора."""
+    if isinstance(value, str):
+        for match in _LOGIN_TOKEN.finditer(value):
+            if not entities.inside_string(value, match.start()):
+                return True
+        return False
+    if isinstance(value, Mapping):
+        return any(login_tokens_outside(item) for item in value.values())
+    if isinstance(value, list):
+        return any(login_tokens_outside(item) for item in value)
+    return False
+
+
+def suspicious_login_tokens(value: Any) -> bool:
+    """По полному JSON ответа: tool_use пишет исходник и содержит токен вне строки."""
+    if isinstance(value, Mapping):
+        if value.get("type") == "tool_use":
+            input_value = value.get("input")
+            return is_protected_source(input_value) and login_tokens_outside(input_value)
+        return any(suspicious_login_tokens(item) for item in value.values())
+    if isinstance(value, list):
+        return any(suspicious_login_tokens(item) for item in value)
+    return False
+
+
+#: Предел вложенности структур в запросе: глубже — блокировка (fail-closed).
+MAX_INPUT_DEPTH = 64
+
+
 class Sanitizer:
     """Обход payload и решение по каждому блоку."""
 
@@ -116,9 +220,13 @@ class Sanitizer:
         self.on_block = on_block
         self._table: dict[str, Any] = {}
         self._count = 0
+        #: Суммарная длина текста, прошедшего маскирование (для limits).
+        self.text_chars = 0
         self._classes: dict[str, int] = {}
         self._tokens: dict[str, set[str]] = {}
         self._strict = policy.mode == "strict"
+        #: Внутри tool_result содержимое — код: селекторы не логины.
+        self._tool_result_depth = 0
 
     # --- вход ---------------------------------------------------------
 
@@ -127,6 +235,7 @@ class Sanitizer:
         self._table = {}
         self._count = 0
         self._classes = {}
+        self.text_chars = 0
         self._tokens = {}
         if self.policy.mode == "off":
             return SanitizeResult(dict(payload), {}, 0)
@@ -364,7 +473,9 @@ class Sanitizer:
         if "name" in block:
             block["name"] = self._identifier(block["name"], f"{where}.name")
         if "input" in block:
-            block["input"] = self._input_value(block["input"], f"{where}.input")
+            # Содержимое файла исходника — код: селекторы в нём не логины.
+            code = True if _is_source_input(block["input"]) else None
+            block["input"] = self._input_value(block["input"], f"{where}.input", code=code)
         return block
 
     def _block_tool_result(self, block: dict, where: str) -> dict:
@@ -373,12 +484,16 @@ class Sanitizer:
             block["tool_use_id"] = self._identifier(block["tool_use_id"], f"{where}.tool_use_id")
         content = block.get("content")
         if isinstance(content, str):
-            block["content"] = self._mask_text(content, where)
+            block["content"] = self._mask_text(content, where, code=True)
         elif isinstance(content, list):
-            block["content"] = [
-                self._block(item, f"{where}[{index}]")
-                for index, item in enumerate(content)
-            ]
+            self._tool_result_depth += 1
+            try:
+                block["content"] = [
+                    self._block(item, f"{where}[{index}]")
+                    for index, item in enumerate(content)
+                ]
+            finally:
+                self._tool_result_depth -= 1
         elif content is not None:
             raise BlockedRequest("unknown_field", f"{where}: content")
         return block
@@ -400,24 +515,29 @@ class Sanitizer:
 
     # --- значения -----------------------------------------------------
 
-    def _input_value(self, value: Any, where: str) -> Any:
+    def _input_value(self, value: Any, where: str, code: bool | None = None, depth: int = 0) -> Any:
+        if depth > MAX_INPUT_DEPTH:
+            raise BlockedRequest("unknown_field", f"{where}: слишком глубокая вложенность")
         if isinstance(value, str):
-            return self._mask_text(value, where)
+            return self._mask_text(value, where, code=code)
         if isinstance(value, bool) or value is None:
             return value
         if isinstance(value, (int, float)):
             return self._mask_number(value, where)
         if isinstance(value, list):
-            return [self._input_value(item, where) for item in value]
+            return [self._input_value(item, where, code=code, depth=depth + 1) for item in value]
         if isinstance(value, Mapping):
             return {
-                str(key): self._input_value(item, f"{where}.{key}")
+                str(key): self._input_value(item, f"{where}.{key}", code=code, depth=depth + 1)
                 for key, item in value.items()
             }
         raise BlockedRequest("unknown_field", f"{where}: тип {type(value).__name__}")
 
-    def _mask_text(self, text: str, where: str) -> str:
-        findings = scan.detect(text, self.policy)
+    def _mask_text(self, text: str, where: str, code: bool | None = None) -> str:
+        self.text_chars += len(text)
+        if code is None:
+            code = self._tool_result_depth > 0 or scan.looks_like_code(text)
+        findings = scan.detect(text, self.policy, code=code)
         for finding in findings:
             if self.policy.is_block(finding.klass):
                 self._notify(text, finding, where)
@@ -466,7 +586,8 @@ class Sanitizer:
 
     def _token(self, finding: Finding) -> str:
         token = self.pseudonymizer.token(finding.klass, finding.value)
-        self._table[token] = finding.value
+        if finding.klass not in scan.REDACTED_CLASSES:
+            self._table[token] = finding.value
         self._count_class(finding.klass)
         self._track_token(finding.klass, token)
         return token
@@ -518,7 +639,11 @@ class Sanitizer:
     def _notify(self, text: str, finding: Finding, where: str) -> None:
         if self.on_block is None:
             return
-        self.on_block(BlockEvent.build(text, finding, where, self._window(text, finding)))
+        self.on_block(
+            BlockEvent.build(
+                text, finding, where, self._window(text, finding), digest=self.pseudonymizer.value_hash
+            )
+        )
 
     def _window(self, text: str, finding: Finding, radius: int = 200) -> str:
         """Окно вокруг находки: остальные находки заменены классами, спорная — как есть."""
@@ -542,29 +667,124 @@ def restore_tokens(text: str, table: Mapping[str, Any]) -> str:
     if not table:
         return text
     for token, value in table.items():
-        if token in text:
+        if token in text and not token.startswith(_REDACTED_PREFIXES):
             text = text.replace(token, str(value))
     return text
 
 
-def restore_json(value: Any, table: Mapping[str, Any]) -> Any:
+def restore_json(
+    value: Any,
+    table: Mapping[str, Any],
+    depth: int = 0,
+    *,
+    text: bool = True,
+    tool_use: bool = True,
+) -> Any:
     """Развернуть токены в разобранном JSON с сохранением типов.
 
     Если строковое значение целиком является токеном, подставляется исходное
     значение как есть — число остаётся числом. Если токен лишь часть строки
     (путь `[[USER_…]]/file.txt`), подставляется текстовое представление.
+    ``text``/``tool_use`` — политика `restore`: выключенный раздел не трогаем.
     """
+    if depth > MAX_INPUT_DEPTH:
+        return value
     if not table:
         return value
     if isinstance(value, str):
-        if value in table:
+        if value in table and not value.startswith(_REDACTED_PREFIXES):
             return table[value]
         for token, original in table.items():
-            if token in value:
+            if token in value and not token.startswith(_REDACTED_PREFIXES):
                 value = value.replace(token, str(original))
         return value
     if isinstance(value, list):
-        return [restore_json(item, table) for item in value]
+        return [
+            restore_json(item, table, depth + 1, text=text, tool_use=tool_use)
+            for item in value
+        ]
     if isinstance(value, Mapping):
-        return {key: restore_json(item, table) for key, item in value.items()}
+        kind = value.get("type")
+        if kind in ("text", "thinking") and not text:
+            return value
+        if kind == "tool_use" and not tool_use:
+            return value
+        return {
+            key: restore_json(item, table, depth + 1, text=text, tool_use=tool_use)
+            for key, item in value.items()
+        }
     return value
+
+
+_UNRESOLVED = re.compile(r"\[\[[A-Z]+_[0-9A-F]{10}\]\]")
+
+#: Ключи аргументов инструмента, где неразвёрнутый токен — это путь или имя файла.
+_PATH_KEYS = frozenset(
+    {
+        "path", "file_path", "filepath", "filename", "file", "cwd",
+        "directory", "dest", "destination", "source", "target",
+    }
+)
+
+
+def unresolved_tokens(text: str) -> int:
+    """Сколько токенов осталось неразвёрнутыми: их значений не было в таблице."""
+    return len(_UNRESOLVED.findall(text))
+
+
+def unresolved_in_paths(value: Any) -> bool:
+    """Есть ли неразвёрнутый токен в пути/имени файла аргументов инструмента.
+
+    Токен в содержимом файла — просто заглушка, ответ отдаётся: агент увидит её
+    и поправит. Токен в пути означает запись в несуществующий путь — это ошибка.
+    """
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(item, str) and str(key).casefold() in _PATH_KEYS:
+                if _UNRESOLVED.search(item):
+                    return True
+            elif unresolved_in_paths(item):
+                return True
+        return False
+    if isinstance(value, list):
+        return any(unresolved_in_paths(item) for item in value)
+    return False
+
+
+def tokens_outside_strings(text: str) -> bool:
+    """Токен вне строкового литерала: в коде это заглушка, а не пример в кавычках."""
+    for match in _UNRESOLVED.finditer(text):
+        if not entities.inside_string(text, match.start()):
+            return True
+    return False
+
+
+def unresolved_in_source_content(value: Any) -> bool:
+    """Неразвёрнутый токен в содержимом файла-исходника: файл получит заглушку.
+
+    Для `.go`/`.py`/… это всегда порча кода, поэтому ответ не отдаётся;
+    в обычных документах заглушка допустима.
+    """
+    if not isinstance(value, Mapping) or not is_protected_source(value):
+        return False
+    for key, item in value.items():
+        if str(key).casefold() in _PATH_KEYS:
+            continue
+        if isinstance(item, str):
+            if tokens_outside_strings(item):
+                return True
+        elif isinstance(item, (Mapping, list)):
+            if unresolved_in_source_content(item) or unresolved_in_paths(item):
+                return True
+    return False
+
+
+def has_unresolved_tool_use(value: Any) -> bool:
+    """То же для полного JSON ответа: ищем `tool_use` и проверяем пути."""
+    if isinstance(value, Mapping):
+        if value.get("type") == "tool_use":
+            return unresolved_in_paths(value.get("input"))
+        return any(has_unresolved_tool_use(item) for item in value.values())
+    if isinstance(value, list):
+        return any(has_unresolved_tool_use(item) for item in value)
+    return False

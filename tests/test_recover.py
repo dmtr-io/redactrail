@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import unittest
 from pathlib import Path
@@ -66,7 +67,8 @@ class RecoverTests(unittest.TestCase):
         found = recover.find_phrase(record, self.root / "sessions", self.policy)
         self.assertEqual(found.value, "коммерческая тайна")
         self.assertEqual(found.how, "правило")
-        self.assertIn("коммерческая тайна", found.context)
+        self.assertIn("<marker>", found.context)
+        self.assertNotIn("коммерческая тайна", found.context)
         self.assertEqual(found.session, str(Path("demo") / "session.v4.jsonl"))
 
     def test_context_masks_neighbour_findings(self) -> None:
@@ -83,6 +85,7 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual(found.value, "коммерческая тайна")
         self.assertNotIn(phone, found.context, "соседний телефон должен быть замаскирован")
         self.assertIn("<phone>", found.context)
+        self.assertIn("<marker>", found.context)
 
     def test_brute_pass_finds_phrase_without_rule(self) -> None:
         # такой строки нет ни в одном правиле детекторов: только перебор
@@ -154,6 +157,21 @@ class RecoverTests(unittest.TestCase):
         found = recover.find_phrase(record, self.root / "sessions", self.policy)
         self.assertEqual(found.value, phone)
         self.assertEqual(found.how, "правило")
+
+
+    def test_keyed_journal_hash_recovers(self) -> None:
+        # Отпечаток журнала — HMAC с ключом псевдонимов, а не голый sha256.
+        key = b"k" * 32
+        value = "коммерческая тайна"
+        keyed = hmac.new(
+            key, ("marker\x00" + value).encode("utf-8"), hashlib.sha256
+        ).hexdigest()[:16]
+        self.write_session(session_line(value))
+        record = {"class": "marker", "hash": keyed, "length": len(value)}
+        found = recover.find_phrase(
+            record, self.root / "sessions", self.policy, key=key
+        )
+        self.assertEqual(found.value, value)
 
 
 if __name__ == "__main__":

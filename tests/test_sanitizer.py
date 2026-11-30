@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 from redactrail.policy import load_policy, policy_from_dict
 from redactrail.pseudonym import Pseudonymizer
 from redactrail.sanitizer import BlockedRequest, Sanitizer
+from redactrail import sanitizer as sanitizer_module
 from tests import support
 
 _SCRATCH = None
@@ -153,10 +156,10 @@ class ThinkingTests(unittest.TestCase):
 
     def test_secret_in_thinking_is_masked(self) -> None:
         instance = make_sanitizer()
-        block = {"type": "thinking", "thinking": "ключ AKIAIOSFODNN7EXAMPLE", "signature": "abc"}
+        block = {"type": "thinking", "thinking": "ключ AKIAIOSFODNN7EXAMPLE", "signature": "abc"}  # gitleaks:allow
         result = instance.sanitize(payload(messages=[{"role": "assistant", "content": [block]}]))
         thinking = result.payload["messages"][0]["content"][0]["thinking"]
-        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", thinking)
+        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", thinking)  # gitleaks:allow
     def test_redacted_thinking_passes(self) -> None:
         instance = make_sanitizer()
         block = {"type": "redacted_thinking", "data": "ENCRYPTED"}
@@ -448,6 +451,11 @@ class ReviewHookTests(unittest.TestCase):
         self.assertEqual(event.klass, "marker")
         self.assertEqual(event.value, "ДСП")
         self.assertEqual(len(event.value_hash), 16)
+        self.assertNotIn(
+            hashlib.sha256("ДСП".encode("utf-8")).hexdigest()[:16],
+            event.value_hash,
+            "отпечаток журнала должен быть ключевым (HMAC), а не sha256",
+        )
         self.assertNotIn("Иванов Иван Иванович", event.window)
         self.assertIn("ДСП", event.window)
     def test_output_config_passes_through(self) -> None:
@@ -481,6 +489,210 @@ class ReviewHookTests(unittest.TestCase):
     def test_empty_allowed_fields_rejected(self) -> None:
         with self.assertRaises(ValueError):
             policy_from_dict({"request": {"allowed_fields": []}})
+
+
+class RestoreTableTests(unittest.TestCase):
+    """Секреты не разворачиваются: их нет в таблице, а restore их пропускает."""
+
+    TOKEN = re.compile(r"\[\[[A-Z]+_[0-9A-F]{10}\]\]")
+
+    def test_secret_is_not_in_table(self) -> None:
+        instance = make_sanitizer()
+        secret = "api_key=sk-live-" + "A" * 24  # gitleaks:allow
+        result = instance.sanitize(payload(messages=[{"role": "user", "content": secret}]))
+        text = result.payload["messages"][0]["content"]
+        token = self.TOKEN.search(text).group(0)
+        self.assertTrue(token.startswith("[[SECRET_"))
+        self.assertEqual(result.table, {})
+        self.assertNotIn("sk-live", text)
+
+    def test_secret_token_stays_masked_after_restore(self) -> None:
+        instance = make_sanitizer()
+        secret = "api_key=sk-live-" + "A" * 24  # gitleaks:allow
+        result = instance.sanitize(payload(messages=[{"role": "user", "content": secret}]))
+        text = result.payload["messages"][0]["content"]
+        token = self.TOKEN.search(text).group(0)
+        self.assertEqual(sanitizer_module.restore_tokens(token, result.table), token)
+        self.assertEqual(
+            sanitizer_module.restore_json({"t": token}, result.table), {"t": token}
+        )
+
+    def test_secret_token_ignored_even_in_foreign_table(self) -> None:
+        table = {"[[TOKEN_ABC1234567]]": "sk-live-secret-value"}
+        self.assertEqual(
+            sanitizer_module.restore_tokens("x [[TOKEN_ABC1234567]] y", table),
+            "x [[TOKEN_ABC1234567]] y",
+        )
+        self.assertEqual(
+            sanitizer_module.restore_json({"k": "[[TOKEN_ABC1234567]]"}, table),
+            {"k": "[[TOKEN_ABC1234567]]"},
+        )
+
+    def test_email_is_restored(self) -> None:
+        instance = make_sanitizer()
+        email = "test.person@example.com"
+        result = instance.sanitize(payload(messages=[{"role": "user", "content": "Пишите на " + email}]))
+        text = result.payload["messages"][0]["content"]
+        token = self.TOKEN.search(text).group(0)
+        self.assertTrue(token.startswith("[[EMAIL_"))
+        self.assertEqual(sanitizer_module.restore_tokens(token, result.table), email)
+
+
+    def test_code_identifiers_round_trip(self) -> None:
+        # Инвариант: всё, что замаскировали в запросе, разворачивается обратно
+        # байт в байт — даже в тексте с Go-идентификаторами и типами.
+        instance = make_sanitizer()
+        code = (
+            "type UserID int\n"
+            "type NewStore struct{ X int }\n"
+            "var c = auth.X\n"
+            "var m = SameSiteLaxMode\n"
+            "почта user@example.com\n"
+        )
+        result = instance.sanitize(payload(messages=[{"role": "user", "content": code}]))
+        masked = result.payload["messages"][0]["content"]
+        self.assertNotIn(masked, code, "в тексте нечего маскировать")
+        self.assertIn("[[", masked)
+        restored = sanitizer_module.restore_tokens(masked, result.table)
+        self.assertEqual(restored, code)
+
+
+    def test_code_block_selectors_are_not_masked(self) -> None:
+        instance = make_sanitizer()
+        code = "package main\n\nfunc f() {\n    y := ledger.Current\n}\n"
+        result = instance.sanitize(payload(messages=[{"role": "user", "content": code}]))
+        text = result.payload["messages"][0]["content"]
+        self.assertNotIn("[[USER_", text)
+
+    def test_login_in_code_string_is_masked(self) -> None:
+        instance = make_sanitizer()
+        code = 'package main\n\nfunc login() string { return "Ivan.Petrov" }\n'
+        result = instance.sanitize(payload(messages=[{"role": "user", "content": code}]))
+        text = result.payload["messages"][0]["content"]
+        self.assertIn("[[USER_", text)
+
+
+    def test_source_tool_use_is_code(self) -> None:
+        instance = make_sanitizer()
+        result = instance.sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write_file",
+                                "input": {
+                                    "path": "ledger.go",
+                                    "content": "package main\n\nvar x = ledger.Current\n",
+                                },
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        block = result.payload["messages"][0]["content"][0]
+        self.assertNotIn("[[USER_", block["input"]["content"])
+
+    def test_markdown_tool_use_is_masked(self) -> None:
+        instance = make_sanitizer()
+        result = instance.sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_2",
+                                "name": "write_file",
+                                "input": {"path": "notes.md", "content": "логин: Ivan.Petrov"},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        block = result.payload["messages"][0]["content"][0]
+        self.assertIn("[[USER_", block["input"]["content"])
+
+
+    def test_tool_result_is_code(self) -> None:
+        instance = make_sanitizer()
+        result = instance.sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "t1",
+                                "content": [{"type": "text", "text": "if store.NewStore {\n}"}],
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        block = result.payload["messages"][0]["content"][0]
+        self.assertNotIn("[[USER_", block["content"][0]["text"])
+
+    def test_tool_result_login_string_masked(self) -> None:
+        instance = make_sanitizer()
+        result = instance.sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "t1",
+                                "content": [{"type": "text", "text": 'return "Ivan.Petrov"'}],
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        block = result.payload["messages"][0]["content"][0]
+        self.assertIn("[[USER_", block["content"][0]["text"])
+
+
+    def test_deep_nesting_blocked(self) -> None:
+        instance = make_sanitizer()
+        deep: dict = {"x": "y"}
+        for _ in range(100):
+            deep = {"a": deep}
+        with self.assertRaises(BlockedRequest) as ctx:
+            instance.sanitize(
+                payload(
+                    messages=[
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "write_file",
+                                    "input": deep,
+                                }
+                            ],
+                        }
+                    ]
+                )
+            )
+        self.assertEqual(ctx.exception.klass, "unknown_field")
+
+
+    def test_text_chars_counted(self) -> None:
+        instance = make_sanitizer()
+        instance.sanitize(payload(messages=[{"role": "user", "content": "abcdef"}]))
+        self.assertGreaterEqual(instance.text_chars, 6)
 
 
 if __name__ == "__main__":

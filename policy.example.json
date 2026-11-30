@@ -132,7 +132,8 @@
   },
   "restore": {
     "text": true,
-    "tool_use": true
+    "tool_use": true,
+    "block_unresolved": false
   },
   "request": {
     "allowed_fields": [

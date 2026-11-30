@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
+from redactrail import proxy as proxy_module
 from redactrail.proxy import SseRestorer, build_server
 from tests import support
 
@@ -52,6 +56,17 @@ class FakeUpstream(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         parsed = json.loads(body)
         self.server.requests.append({"path": self.path, "body": parsed, "raw": body})
+
+        token_match = TOKEN_RE.search(body.decode("utf-8"))
+        token = token_match.group(0) if token_match else "[[PERSON_0000000000]]"
+
+        fixed = getattr(self.server, "fixed_body", None)
+        if fixed is not None:
+            content_type, payload = fixed
+            if isinstance(payload, bytes):
+                payload = payload.replace(b"{TOKEN}", token.encode("utf-8"))
+            self._respond(200, payload, content_type=content_type)
+            return
 
         if self.server.fail:
             self._respond(500, b'{"type":"error","error":{"type":"api_error","message":"boom"}}')
@@ -99,18 +114,19 @@ def start_fake_upstream() -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeUpstream)
     server.requests = []
     server.fail = False
+    server.fixed_body = None
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server
 
 
-def start_proxy(upstream: str, audit_dir: Path):
+def start_proxy(upstream: str, root: Path, policy_path: Path | None = None):
     server = build_server(
         port=0,
         upstream=upstream,
-        policy_path=None,
-        key_path=audit_dir / "secret.key",
-        audit_dir=audit_dir,
+        policy_path=policy_path,
+        key_path=root / "state" / "secret.key",
+        audit_dir=root / "audit",
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -143,6 +159,52 @@ class ProxyTestCase(unittest.TestCase):
             {"Content-Type": "application/json", "x-api-key": "test"},
         )
 
+    def request_to(self, server, method: str, path: str, body: bytes | None = None, headers: dict | None = None):
+        connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+        try:
+            connection.request(method, path, body=body, headers=headers or {})
+            return connection.getresponse()
+        finally:
+            connection.close()
+
+    def strict_proxy(self):
+        policy = json.loads(support.source_policy().read_text(encoding="utf-8"))
+        policy["restore"]["block_unresolved"] = True
+        path = self.tmp / "strict-policy.json"
+        path.write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
+        server = start_proxy(
+            f"http://127.0.0.1:{self.upstream.server_address[1]}",
+            self.tmp / "strict-audit",
+            path,
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def post_to(self, server, payload: dict):
+        return self.request_to(
+            server,
+            "POST",
+            "/v1/messages",
+            json.dumps(payload).encode("utf-8"),
+            {"Content-Type": "application/json", "x-api-key": "test"},
+        )
+
+    def limits_proxy(self, request_chars: int):
+        policy = json.loads(support.source_policy().read_text(encoding="utf-8"))
+        policy["limits"]["chunk_chars"] = 1000
+        policy["limits"]["request_chars"] = request_chars
+        path = self.tmp / f"limits-{request_chars}.json"
+        path.write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
+        server = start_proxy(
+            f"http://127.0.0.1:{self.upstream.server_address[1]}",
+            self.tmp / f"limits-audit-{request_chars}",
+            path,
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
 
 def base_payload(**overrides) -> dict:
     payload = {
@@ -166,7 +228,7 @@ class PolicyReloadTests(unittest.TestCase):
                 upstream="http://127.0.0.1:1",
                 policy_path=policy_path,
                 key_path=tmp / "secret.key",
-                audit_dir=tmp,
+                audit_dir=tmp / "audit",
             )
             try:
                 self.assertEqual(server.policy.mode, "strict")
@@ -182,6 +244,31 @@ class PolicyReloadTests(unittest.TestCase):
                 self.assertEqual(server.policy.mode, "audit")
             finally:
                 server.server_close()
+
+
+class PerRequestSanitizerTests(ProxyTestCase):
+    def test_sanitizer_is_created_per_request(self) -> None:
+        # Общий Sanitizer держал таблицу разворота в состоянии экземпляра:
+        # параллельные запросы перемешивали токены. Теперь экземпляр — на запрос.
+        import redactrail.proxy as proxy_module
+
+        created = []
+        original = proxy_module.Sanitizer
+
+        class Recording(original):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                created.append(self)
+
+        proxy_module.Sanitizer = Recording
+        try:
+            self.post_messages(base_payload()).read()
+            self.post_messages(base_payload()).read()
+        finally:
+            proxy_module.Sanitizer = original
+
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[0] is not created[1])
 
 
 class HealthAndRoutesTests(ProxyTestCase):
@@ -207,7 +294,7 @@ class StatsTests(ProxyTestCase):
         self.assertEqual(stats["requests"], 1)
         self.assertGreaterEqual(stats["masked"].get("person", 0), 1)
 
-        journals = list(self.tmp.glob("*.jsonl"))
+        journals = list((self.tmp / "audit").glob("*.jsonl"))
         self.assertTrue(journals)
         text = journals[0].read_text(encoding="utf-8")
         self.assertIn("person", text)
@@ -217,7 +304,7 @@ class StatsTests(ProxyTestCase):
         # одна и та же переписка в двух запросах: срабатываний два, значение одно
         for _ in range(2):
             self.post_messages(base_payload()).read()
-        journal = next(self.tmp.glob("[0-9]*-[0-9]*-[0-9]*.jsonl"))
+        journal = next((self.tmp / "audit").glob("[0-9]*-[0-9]*-[0-9]*.jsonl"))
         records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(records), 2)
         self.assertEqual(len(records[0]["new"]["person"]), 1)
@@ -240,17 +327,20 @@ class BlockingTests(ProxyTestCase):
         response = self.post_messages(
             base_payload(messages=[{"role": "user", "content": "password=hunter2secret"}])
         )
-        self.assertEqual(response.status, 200)
-        response.read()
         raw = self.upstream.requests[0]["raw"].decode("utf-8")
         self.assertNotIn("hunter2secret", raw)
+        self.assertIn("[[SECRET", raw)
+        # Провайдер повторил токен секрета в tool_use: развернуть его нельзя
+        # (секреты не разворачиваются), поэтому ответ блокируется, а не пишется
+        # в файл заглушкой.
+        self.assertEqual(response.status, 502)
     def test_block_journal_has_no_values(self) -> None:
         response = self.post_messages(
             base_payload(messages=[{"role": "user", "content": [{"type": "video", "data": "x"}]}])
         )
         self.assertEqual(response.status, 400)
         response.read()
-        journals = list(self.tmp.glob("blocks-*.jsonl"))
+        journals = list((self.tmp / "audit").glob("blocks-*.jsonl"))
         self.assertTrue(journals, "журнал блокировок не создан")
         text = journals[0].read_text(encoding="utf-8")
         record = json.loads(text.strip().splitlines()[0])
@@ -537,6 +627,400 @@ class RestoreTextTests(unittest.TestCase):
                 )
             )
             self.assertEqual("".join(collected), expected, f"сбои на разбиении {pieces!r}")
+
+
+class UnresolvedTokenTests(ProxyTestCase):
+    """Неразвёрнутый токен в tool_use — отказ, в тексте — допустимо."""
+
+    def test_tool_use_with_unresolved_token_is_blocked(self) -> None:
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {"path": "[[PERSON_DEADBEEF00]]"},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 502)
+        error = json.loads(response.read())["error"]
+        self.assertIn("неразвёрнутый токен", error["message"])
+
+    def test_test_file_token_outside_string_is_allowed(self) -> None:
+        # Тестовые файлы исключены: примеры токенов не блокируют правку тестов.
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {
+                        "path": "backend/internal/ledger/ledger_test.go",
+                        "content": "if [[PERSON_DEADBEEF00]] {",
+                    },
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 200)
+
+    def test_login_token_outside_strings_is_warned_by_default(self) -> None:
+        # По умолчанию — предупреждение в журнал; блокировка только в strict-политике.
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {"path": "ledger.go", "content": "if {TOKEN} {"},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        request = base_payload(messages=[{"role": "user", "content": "логин ivan.petrov"}])
+        response = self.post_messages(request)
+        self.assertEqual(response.status, 200)
+
+    def test_login_token_outside_strings_blocks_in_strict_policy(self) -> None:
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {"path": "ledger.go", "content": "if {TOKEN} {"},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        request = base_payload(messages=[{"role": "user", "content": "логин ivan.petrov"}])
+        response = self.post_to(self.strict_proxy(), request)
+        self.assertEqual(response.status, 502)
+        error = json.loads(response.read())["error"]
+        self.assertIn("перепутала", error["message"])
+
+    def test_login_token_inside_string_in_source_is_restored(self) -> None:
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {"path": "ledger.go", "content": 'login := "{TOKEN}"'},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        request = base_payload(messages=[{"role": "user", "content": "логин ivan.petrov"}])
+        response = self.post_messages(request)
+        self.assertEqual(response.status, 200)
+        self.assertNotIn("{TOKEN}", response.read().decode("utf-8"))
+
+    def test_text_with_unresolved_token_is_passed(self) -> None:
+        body = {
+            "type": "message",
+            "content": [{"type": "text", "text": "видел [[PERSON_DEADBEEF00]] в логе"}],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 200)
+        self.assertIn("[[PERSON_DEADBEEF00]]", response.read().decode("utf-8"))
+
+    def test_tool_use_content_with_unresolved_token_is_passed(self) -> None:
+        # Токен в содержимом обычного файла — заглушка, а не поломка: ответ отдаётся.
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {"path": "notes.md", "content": "x [[PERSON_DEADBEEF00]]"},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 200)
+        self.assertIn("[[PERSON_DEADBEEF00]]", response.read().decode("utf-8"))
+
+    def test_source_tool_use_token_is_passed_by_default(self) -> None:
+        # По умолчанию заглушка в .go остаётся, ответ отдаётся (предупреждение).
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {"path": "ledger.go", "content": "if [[USER_DEADBEEF00]] {"},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 200)
+
+    def test_source_tool_use_token_blocks_in_strict_policy(self) -> None:
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {"path": "ledger.go", "content": "if [[USER_DEADBEEF00]] {"},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_to(self.strict_proxy(), base_payload())
+        self.assertEqual(response.status, 502)
+
+    def test_stream_tool_use_token_passed_by_default(self) -> None:
+        events = [
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 1,
+                    "content_block": {"type": "tool_use", "id": "t", "name": "write_file", "input": {}},
+                },
+            ),
+            (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 1,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": "{\"path\": \"ledger.go\", \"content\": \"if [[USER_DEADBEEF00]] {\"}",
+                    },
+                },
+            ),
+            ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+        ]
+        payload = "".join(
+            f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events
+        ).encode("utf-8")
+        self.upstream.fixed_body = ("text/event-stream; charset=utf-8", payload)
+        response = self.post_messages(base_payload(stream=True))
+        text = response.read().decode("utf-8")
+        self.assertNotIn("event: error", text)
+
+    def test_stream_tool_use_token_blocks_in_strict_policy(self) -> None:
+        events = [
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 1,
+                    "content_block": {"type": "tool_use", "id": "t", "name": "write_file", "input": {}},
+                },
+            ),
+            (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 1,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": "{\"path\": \"ledger.go\", \"content\": \"if [[USER_DEADBEEF00]] {\"}",
+                    },
+                },
+            ),
+            ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+        ]
+        payload = "".join(
+            f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events
+        ).encode("utf-8")
+        self.upstream.fixed_body = ("text/event-stream; charset=utf-8", payload)
+        response = self.post_to(self.strict_proxy(), base_payload(stream=True))
+        text = response.read().decode("utf-8")
+        self.assertIn("event: error", text)
+        self.assertIn("restore_error", text)
+
+
+class ConcurrentRestoreTests(ProxyTestCase):
+    def test_concurrent_requests_restore_their_own_values(self) -> None:
+        results: list[tuple[str, str]] = []
+        lock = threading.Lock()
+
+        def worker(number: int) -> None:
+            email = f"user{number}@example.com"
+            response = self.post_messages(
+                base_payload(messages=[{"role": "user", "content": "Пишите на " + email}])
+            )
+            data = json.loads(response.read())
+            text = data["content"][0]["text"]
+            with lock:
+                results.append((email, text))
+
+        threads = [threading.Thread(target=worker, args=(number,)) for number in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(len(results), 8)
+        for email, text in results:
+            self.assertIn(email, text, "чужое значение в ответе")
+            self.assertNotIn("[[", text, "в ответе остался токен")
+
+
+class KeyLifecycleTests(unittest.TestCase):
+    def test_key_created_then_loaded(self) -> None:
+        with support.scratch_dir() as tmp:
+            key_path = tmp / "state" / "secret.key"
+            audit_dir = tmp / "audit"
+            first = build_server(
+                port=0, upstream="http://127.0.0.1:1", key_path=key_path, audit_dir=audit_dir
+            )
+            first.server_close()
+            log = (tmp / "state" / "proxy.log").read_text(encoding="utf-8")
+            self.assertIn("key_created", log)
+
+            second = build_server(
+                port=0, upstream="http://127.0.0.1:1", key_path=key_path, audit_dir=audit_dir
+            )
+            second.server_close()
+            log = (tmp / "state" / "proxy.log").read_text(encoding="utf-8")
+            self.assertIn("key_loaded", log)
+
+
+class LimitsTests(ProxyTestCase):
+    def test_over_limit_is_logged_by_default(self) -> None:
+        server = self.limits_proxy(1000)
+        response = self.post_to(
+            server, base_payload(messages=[{"role": "user", "content": "x" * 2000}])
+        )
+        self.assertEqual(response.status, 200)
+
+    def test_over_limit_blocks_with_flag(self) -> None:
+        server = self.limits_proxy(1000)
+        with mock.patch.object(proxy_module, "ENFORCE_LIMITS", True):
+            response = self.post_to(
+                server, base_payload(messages=[{"role": "user", "content": "x" * 2000}])
+            )
+        self.assertEqual(response.status, 400)
+        self.assertIn("предел", response.read().decode("utf-8"))
+
+
+class ReadBodyTests(ProxyTestCase):
+    def test_chunked_is_rejected(self) -> None:
+        sock = socket.create_connection(("127.0.0.1", self.proxy.server_address[1]), timeout=10)
+        try:
+            sock.sendall(
+                b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"
+                b"Content-Type: application/json\r\n\r\n0\r\n\r\n"
+            )
+            chunks = []
+            while True:
+                part = sock.recv(4096)
+                if not part:
+                    break
+                chunks.append(part)
+            data = b"".join(chunks)
+        finally:
+            sock.close()
+        self.assertIn(b"Transfer-Encoding", data)
+
+    def test_slow_body_times_out(self) -> None:
+        sock = socket.create_connection(("127.0.0.1", self.proxy.server_address[1]), timeout=10)
+        try:
+            with mock.patch.object(proxy_module, "READ_TIMEOUT", 0.2):
+                sock.sendall(
+                    b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n"
+                    b"Content-Type: application/json\r\n\r\n"
+                )
+                sock.sendall(b"{")
+                data = sock.recv(4096)
+        finally:
+            sock.close()
+        self.assertIn(b"408", data)
+
+
+class StreamLimitTests(unittest.TestCase):
+    def test_tool_buffer_over_limit_sends_error(self) -> None:
+        restorer = SseRestorer({})
+        restorer.handle(
+            "content_block_start",
+            json.dumps(
+                {
+                    "type": "content_block_start",
+                    "index": 1,
+                    "content_block": {"type": "tool_use", "id": "t", "name": "write_file", "input": {}},
+                }
+            ),
+        )
+        with mock.patch.object(proxy_module, "MAX_STREAM_BUFFER", 16):
+            frames = restorer.handle(
+                "content_block_delta",
+                json.dumps(
+                    {
+                        "type": "content_block_delta",
+                        "index": 1,
+                        "delta": {"type": "input_json_delta", "partial_json": "0123456789ABCDEFGH"},
+                    }
+                ),
+            )
+        self.assertTrue(any("restore_error" in frame for frame in frames))
+
+
+class StallingUpstream(BaseHTTPRequestHandler):
+    """Провайдер, который присылает заголовки и замолкает."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.flush()
+        time.sleep(1.5)
+
+    def log_message(self, *args) -> None:
+        return
+
+
+class StreamTimeoutTests(unittest.TestCase):
+    def test_stalled_stream_reports_error(self) -> None:
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), StallingUpstream)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        with support.scratch_dir() as tmp:
+            server = start_proxy(f"http://127.0.0.1:{upstream.server_address[1]}", tmp)
+            try:
+                with mock.patch.object(proxy_module, "STREAM_READ_TIMEOUT", 0.2):
+                    connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+                    try:
+                        connection.request(
+                            "POST",
+                            "/v1/messages",
+                            json.dumps(base_payload(stream=True)).encode("utf-8"),
+                            {"Content-Type": "application/json"},
+                        )
+                        response = connection.getresponse()
+                        text = response.read().decode("utf-8")
+                    finally:
+                        connection.close()
+                self.assertIn("restore_error", text)
+            finally:
+                server.shutdown()
+                server.server_close()
+                upstream.shutdown()
+                upstream.server_close()
 
 
 if __name__ == "__main__":

@@ -64,11 +64,15 @@ def cache_stats() -> dict[str, int]:
         return {**_CACHE_STATS, "size": len(_CACHE), "limit": _CACHE_SIZE}
 
 
-def detect(text: str, policy: Policy) -> list[Finding]:
-    """Все находки в тексте с разрешёнными пересечениями и применённым allow-списком."""
+def detect(text: str, policy: Policy, code: bool = False) -> list[Finding]:
+    """Все находки в тексте с разрешёнными пересечениями и применённым allow-списком.
+
+    ``code`` — текст похож на исходник (см. `looks_like_code`): селекторы пакетов
+    не маскируются как логины.
+    """
     if not text:
         return []
-    key = (policy.fingerprint, hashlib.sha256(text.encode("utf-8")).hexdigest())
+    key = (policy.fingerprint, hashlib.sha256(text.encode("utf-8")).hexdigest(), code)
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
         if cached is not None:
@@ -77,7 +81,7 @@ def detect(text: str, policy: Policy) -> list[Finding]:
             return list(cached)
         _CACHE_STATS["misses"] += 1
     normalized, mapping = normalize_with_map(text)
-    findings = _detect_raw(normalized, policy)
+    findings = _detect_raw(normalized, policy, code)
     if mapping is not None:
         findings = _map_back(findings, mapping, text)
     with _CACHE_LOCK:
@@ -90,8 +94,23 @@ def detect(text: str, policy: Policy) -> list[Finding]:
 
 #: Невидимые и полноширинные символы, которыми можно спрятать ПДн от регулярки.
 _SUSPICIOUS = re.compile(
-    "[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\uff00-\uffef]"
+    "[\u00ad\u034f\u00b2-\u00b3\u00b9\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064"
+    "\u2066-\u2069\u2070-\u2079\ufeff\ufe00-\ufe0f\uff00-\uffef\u3000]"
 )
+
+#: Невидимые символы, которые NFKC не убирает: variation selectors и CGJ.
+_INVISIBLE = frozenset(chr(code) for code in range(0xFE00, 0xFE10)) | {chr(0x034F)}
+
+#: Признаки исходного кода: в таком тексте селекторы (`store.NewStore`) — не логины.
+_CODE_HINT = re.compile(
+    r":=|\bfunc\s+\w+\s*\(|\bpackage\s+\w+|\bimport\s*\(|"
+    r"\btype\s+\w+\s+(?:struct|interface)\b|!=|\breturn\b"
+)
+
+
+def looks_like_code(text: str) -> bool:
+    """Текст похож на исходник: есть `:=`, `func`, `package`, `import (`."""
+    return _CODE_HINT.search(text) is not None
 
 
 def normalize_with_map(text: str) -> tuple[str, list[int] | None]:
@@ -107,8 +126,8 @@ def normalize_with_map(text: str) -> tuple[str, list[int] | None]:
     mapping: list[int] = []
     for index, char in enumerate(text):
         for expanded in unicodedata.normalize("NFKC", char):
-            if unicodedata.category(expanded) == "Cf" and expanded not in ("\u200d",):
-                continue  # zero-width space, bidi-переопределения и прочее
+            if unicodedata.category(expanded) == "Cf" or expanded in _INVISIBLE:
+                continue  # zero-width, bidi-переопределения, variation selectors
             chars.append(expanded)
             mapping.append(index)
     return "".join(chars), mapping
@@ -130,13 +149,13 @@ def _map_back(findings: Sequence[Finding], mapping: Sequence[int], text: str) ->
     return result
 
 
-def _detect_raw(text: str, policy: Policy) -> list[Finding]:
+def _detect_raw(text: str, policy: Policy, code: bool = False) -> list[Finding]:
     findings: list[Finding] = []
     for start, end in _chunks(text, policy.limits.chunk_chars, CHUNK_OVERLAP):
         piece = text[start:end]
         lowered = piece.casefold()
         local: list[Finding] = []
-        local.extend(entities.find_entities(piece, lowered=lowered))
+        local.extend(entities.find_entities(piece, lowered=lowered, code=code))
         prefilter = policy.marker_prefilter
         if prefilter is not None and prefilter.search(lowered):
             local.extend(entities.marker_findings(piece, policy.marker_patterns))
@@ -151,7 +170,7 @@ def _detect_raw(text: str, policy: Policy) -> list[Finding]:
             local = [Finding(f.start + start, f.end + start, f.klass, f.value) for f in local]
         findings.extend(local)
     findings = _apply_allow(text, findings, policy)
-    return merge(findings, policy.actions)
+    return merge(findings, policy.actions, text=text)
 
 
 def _apply_allow(

@@ -15,11 +15,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -32,13 +34,16 @@ DEFAULT_UPSTREAM = "https://api.deepseek.com"
 
 
 def _log(root: Path, message: str) -> None:
-    """Короткий журнал приложения; не должен ронять процесс."""
+    """Журнал приложения в JSONL; не должен ронять процесс."""
     try:
         path = root / "state" / "app.log"
         path.parent.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        record = {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "event": message,
+        }
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(f"{stamp} {message}\n")
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     except OSError:
         pass
 
@@ -62,6 +67,9 @@ def build_servers(
         audit_dir=audit_dir or (root_path / "audit"),
     )
     admin_server = admin.build_server(port=admin_port, root=root_path)
+    # Ссылка на админку — без токена; заодно перезаписываем устаревший файл,
+    # если в нём остался URL с токеном от старой версии.
+    admin.write_admin_url(root_path, admin_server.server_address[1], admin_server.token)
     return proxy_server, admin_server
 
 
@@ -92,14 +100,23 @@ def main(argv: list[str] | None = None) -> int:
 
     root = Path(args.root).resolve()
     _log(root, f"app start {__version__} proxy={args.proxy_port} admin={args.admin_port}")
-    proxy_server, admin_server = build_servers(
-        proxy_port=args.proxy_port,
-        admin_port=args.admin_port,
-        root=root,
-        upstream=args.upstream,
-        policy_path=args.policy,
-        audit_dir=args.audit_dir,
-    )
+    try:
+        proxy_server, admin_server = build_servers(
+            proxy_port=args.proxy_port,
+            admin_port=args.admin_port,
+            root=root,
+            upstream=args.upstream,
+            policy_path=args.policy,
+            audit_dir=args.audit_dir,
+        )
+    except OSError as error:
+        _log(root, f"app start failed: {error}")
+        print(f"[redactrail] не удалось занять порт: {error}", file=sys.stderr)
+        return 2
+    except Exception as error:  # noqa: BLE001 - причина важнее трейсбека под pythonw
+        _log(root, f"app start failed: {type(error).__name__}: {error}\n{traceback.format_exc()}")
+        print(f"[redactrail] не удалось запуститься: {error}", file=sys.stderr)
+        return 2
     stop = threading.Event()
 
     def shutdown(_signum: int | None = None, _frame: Any = None) -> None:

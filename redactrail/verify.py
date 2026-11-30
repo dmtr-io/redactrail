@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 from dataclasses import dataclass
@@ -24,6 +25,9 @@ from pathlib import Path
 from . import checksums
 from .proxy import build_server
 from .runtime import enable_utf8_output
+
+#: Тела, которые прислал прокси «провайдеру» (для отчёта).
+_BODIES: list[str] = []
 
 #: Соответствие класса детектора префиксу псевдонима.
 PREFIX = {
@@ -53,6 +57,7 @@ class Row:
     klass: str
     leaked: bool
     token_seen: bool
+    error: str = ""
 
 
 def _valid_inn() -> str:
@@ -91,11 +96,10 @@ class _Capture(BaseHTTPRequestHandler):
     """Заглушка провайдера: запоминает тело, отвечает по-антроповски."""
 
     protocol_version = "HTTP/1.1"
-    bodies: list[str] = []
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
-        self.bodies.append(self.rfile.read(length).decode("utf-8", "replace"))
+        _BODIES.append(self.rfile.read(length).decode("utf-8", "replace"))
         payload = {
             "id": "msg_verify",
             "type": "message",
@@ -116,7 +120,7 @@ class _Capture(BaseHTTPRequestHandler):
         return
 
 
-def _request(port: int, text: str) -> bytes:
+def _request(port: int, text: str) -> tuple[int, bytes]:
     connection = HTTPConnection("127.0.0.1", port, timeout=30)
     body = {
         "model": "deepseek-flash",
@@ -130,9 +134,10 @@ def _request(port: int, text: str) -> bytes:
         headers={"Content-Type": "application/json"},
     )
     response = connection.getresponse()
+    status = response.status
     data = response.read()
     connection.close()
-    return data
+    return status, data
 
 
 def run(
@@ -141,11 +146,10 @@ def run(
     mode: str | None = "strict",
 ) -> list[Row]:
     """Прогнать все случаи. Возвращает строки отчёта; исключения не глотает."""
-    base = workdir or Path("tmp")
+    base = Path(workdir) if workdir else Path("tmp")
     base.mkdir(parents=True, exist_ok=True)
     work = base / f"verify-{os.getpid()}"
     work.mkdir(parents=True, exist_ok=True)
-    _Capture.bodies = []
     capture = ThreadingHTTPServer(("127.0.0.1", 0), _Capture)
     capture_port = capture.server_address[1]
     proxy = build_server(
@@ -161,9 +165,12 @@ def run(
     rows: list[Row] = []
     try:
         for case in cases():
-            _Capture.bodies.clear()
-            _request(proxy.server_address[1], case.text)
-            body = _Capture.bodies[-1] if _Capture.bodies else ""
+            _BODIES.clear()
+            status, _data = _request(proxy.server_address[1], case.text)
+            if status != 200:
+                rows.append(Row(case.name, case.klass, False, False, f"HTTP {status}"))
+                continue
+            body = _BODIES[-1] if _BODIES else ""
             leaked = case.planted in body
             if case.klass.startswith("secret"):
                 token_seen = "[[SECRET" in body
@@ -175,6 +182,11 @@ def run(
         proxy.server_close()
         capture.shutdown()
         capture.server_close()
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            work.parent.rmdir()
+        except OSError:
+            pass
     return rows
 
 
@@ -187,18 +199,31 @@ def main(argv: list[str] | None = None) -> int:
     rows = run(args.policy)
     print(f"{'случай':12} {'класс':16} {'значение':10} {'псевдоним':10}")
     for row in rows:
+        if row.error:
+            status = "ERROR"
+        elif row.leaked:
+            status = "LEAK"
+        else:
+            status = "clean"
         print(
             f"{row.name:12} {row.klass:16} "
-            f"{'LEAK' if row.leaked else 'clean':10} {'да' if row.token_seen else 'нет':10}"
+            f"{status:10} {'да' if row.token_seen else 'нет':10}"
         )
     leaks = [row for row in rows if row.leaked]
-    missing = [row for row in rows if not row.token_seen]
+    errors = [row for row in rows if row.error]
+    missing = [row for row in rows if not row.token_seen and not row.error]
     if leaks:
         print(f"\nУТЕЧКИ: {', '.join(row.name for row in leaks)}", file=sys.stderr)
+    if errors:
+        print(
+            f"\nОШИБКИ (запрос не дошёл до заглушки): "
+            f"{', '.join(row.name + ' (' + row.error + ')' for row in errors)}",
+            file=sys.stderr,
+        )
     if missing:
         print(f"не найдены псевдонимы: {', '.join(row.name for row in missing)}", file=sys.stderr)
-    print(f"\nитог: случаев {len(rows)}, утечек {len(leaks)}")
-    return 0 if not leaks else 1
+    print(f"\nитог: случаев {len(rows)}, утечек {len(leaks)}, ошибок {len(errors)}")
+    return 0 if not leaks and not errors else 1
 
 
 if __name__ == "__main__":

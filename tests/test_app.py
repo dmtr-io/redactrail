@@ -53,6 +53,13 @@ class UnifiedAppTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("mode", state)
 
+    def test_admin_url_file_has_no_token(self) -> None:
+        path = self.root / "state" / "admin-url.txt"
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("http://127.0.0.1:"))
+        self.assertNotIn("token", text)
+        self.assertNotIn(self.admin_server.token, text)
+
     def test_unified_mode_marks_environment(self) -> None:
         self.assertEqual(os.environ.get("REDACTRAIL_UNIFIED"), "1")
 
@@ -64,6 +71,27 @@ class UnifiedAppTests(unittest.TestCase):
         self.assertTrue(report["unified"])
         self.assertFalse(report["restarted"])
         self.assertIn("политика", report["message"])
+
+
+class StartupFailureTests(unittest.TestCase):
+    def test_busy_port_reports_and_exits(self) -> None:
+        import socket
+
+        with support.scratch_dir() as tmp:
+            shutil.copy(support.source_policy(), tmp / "policy.json")
+            listener = socket.socket()
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+            try:
+                code = app.main(
+                    ["--root", str(tmp), "--proxy-port", str(port), "--admin-port", "0"]
+                )
+            finally:
+                listener.close()
+            self.assertEqual(code, 2)
+            log = (tmp / "state" / "app.log").read_text(encoding="utf-8")
+            self.assertIn("app start failed", log)
 
 
 if __name__ == "__main__":

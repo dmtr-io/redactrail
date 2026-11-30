@@ -1,4 +1,4 @@
-<#
+﻿<#
 Снимает автозапуск redactrail.
 
     powershell -ExecutionPolicy Bypass -File scripts\uninstall-autostart.ps1

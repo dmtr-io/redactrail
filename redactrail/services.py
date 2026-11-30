@@ -112,8 +112,31 @@ def proxy_pid(port: int = PROXY_PORT) -> int | None:
     return int(text) if text.isdigit() else None
 
 
+def _command_line(pid: int) -> str | None:
+    """Командная строка процесса или `None`, если процесс не найден."""
+    result = _powershell(
+        f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
+    )
+    if result is None or result.returncode != 0:
+        return None
+    text = (result.stdout or "").strip()
+    return text or None
+
+
 def stop_process(pid: int) -> bool:
-    """Завершить процесс и его потомков (`/T`)."""
+    """Завершить процесс и его потомков (`/T`), только если это наш прокси.
+
+    `taskkill` по устаревшему PID может убить чужой процесс: перед остановкой
+    проверяем командную строку (`python … redactrail`).
+    """
+    if pid <= 0:
+        return False
+    command = _command_line(pid)
+    if command is None:
+        return False
+    lowered = command.casefold()
+    if "redactrail" not in lowered and "privacy-proxy" not in lowered:
+        return False
     result = _run(["taskkill", "/PID", str(pid), "/T", "/F"])
     return bool(result is not None and result.returncode == 0)
 

@@ -43,6 +43,10 @@ def scratch_dir() -> Iterator[Path]:
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
+        try:
+            SCRATCH_ROOT.rmdir()
+        except OSError:
+            pass
 
 
 @dataclass(frozen=True)

@@ -65,6 +65,13 @@ class ValidationTests(unittest.TestCase):
         reason = rule_suggest.validate_pattern(r"^\+7\d+$", "", VALUE, self.policy, "user")
         self.assertIn("не находит", reason or "")
 
+    def test_catastrophic_pattern_is_rejected_by_timeout(self) -> None:
+        # (a|aa)+b$ на длинной строке без «b» — катастрофический бэктрекинг.
+        reason = rule_suggest.validate_pattern(
+            r"(a|aa)+b$", "", "a" * 40, self.policy, "user"
+        )
+        self.assertIn("уложился", reason or "")
+
 
 class ProposeTests(unittest.TestCase):
     def setUp(self) -> None:

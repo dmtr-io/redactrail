@@ -173,13 +173,13 @@ def _address_clean(value: str) -> str:
     return value.strip().rstrip(".,;:")
 
 _USER_PATH = _pattern(
-    r"(?i)(?:[A-Z]:\\{1,2}(?:Users|Пользователи)\\{1,2}|/home/|/Users/)"
+    r"(?i)(?:[A-Z]:[\\/]{1,2}(?:Users|Пользователи)[\\/]{1,2}|/home/|/Users/)"
     r"([^\\/\s\"'<>|]+)"
 )
 
 #: Логин без пути: `ivan.petrov`, `a.kuznetsova`. Это не файл и не домен.
 _LOGIN = _pattern(
-    r"(?i)(?<![\w./\\@-])([a-z][a-z0-9]{2,20}\.[a-z][a-z0-9]{2,20})(?![\w./\\@-])"
+    r"(?i)(?<![\w./\\@-])([a-z][a-z0-9]{2,20}\.[a-z][a-z0-9]{2,20})(?![\w./\\@-])(?!\()"
 )
 _LOGIN_STOP = frozenset(
     {
@@ -190,11 +190,34 @@ _LOGIN_STOP = frozenset(
     }
 )
 
+#: Пакеты, чьи селекторы — код, а не логин: `time.Date`, `http.MethodGet`.
+#: Список ограничен: логин вида `Ivan.Petrov` под него не попадает и маскируется.
+_CODE_PACKAGES = frozenset(
+    {
+        "time", "sort", "strings", "strconv", "bytes", "context", "fmt", "os", "io",
+        "ioutil", "bufio", "errors", "sync", "atomic", "regexp", "unicode", "utf8",
+        "json", "xml", "csv", "base64", "hex", "sha256", "sha1", "md5", "hmac",
+        "rand", "math", "url", "http", "httptest", "sql", "driver", "filepath",
+        "path", "fs", "net", "tls", "x509", "mail", "smtp", "testing", "quick",
+        "reflect", "runtime", "debug", "pprof", "trace", "log", "slog", "flag",
+        "signal", "syscall", "unsafe", "cmplx", "big", "bits", "maps", "slices",
+        "cmp", "iter", "structs", "require", "assert", "mock", "gomock", "suite",
+        "xerrors", "zap", "logrus", "zerolog",
+    }
+)
+
 
 def _login_ok(value: str) -> bool:
-    """Отсечь файлы и домены: `report.docx`, `example.com` — не логин."""
+    """Отсечь файлы, домены и Go-селекторы: `report.docx`, `time.Date` — не логин."""
     left, _, right = value.casefold().partition(".")
-    return bool(left and right) and not left.isdigit() and not right.isdigit() and right not in _LOGIN_STOP
+    return (
+        bool(left and right)
+        and not left.isdigit()
+        and not right.isdigit()
+        and right not in _LOGIN_STOP
+        # Go: селектор известного пакета (`time.Date`, `http.MethodGet`) — код, не логин.
+        and left.casefold() not in _CODE_PACKAGES
+    )
 
 # --- Реквизиты с контекстом ----------------------------------------------
 
@@ -207,8 +230,10 @@ _ACCOUNT = _pattern(
 
 # --- Секреты --------------------------------------------------------------
 
+_PEM_BEGIN = r"-----BEGIN (?:[A-Z0-9 ]{0,40} )?PRIVATE KEY-----"
+_PEM_END = r"-----END (?:[A-Z0-9 ]{0,40} )?PRIVATE KEY-----"
 _PRIVATE_KEY = _pattern(
-    r"-----BEGIN (?:[A-Z0-9 ]{0,40} )?PRIVATE KEY-----"
+    rf"(?s)(?:{_PEM_BEGIN}.*?{_PEM_END}|{_PEM_BEGIN}.*\Z)"
 )
 
 _SECRET_TOKEN = _pattern(
@@ -317,17 +342,78 @@ def _number_findings(text: str) -> list[Finding]:
     return findings
 
 
+def _go_selector(value: str) -> bool:
+    """`store.NewStore`, `time.Date` — Go-селектор, не логин."""
+    left, dot, right = value.partition(".")
+    return bool(dot and right) and left[:1].islower() and right[:1].isupper()
+
+
+def _inside_string(text: str, position: int) -> bool:
+    """Находка внутри строкового литерала (кавычки/бэктики)? Логин в строке — ПДн."""
+    in_double = False
+    in_raw = False
+    escape = False
+    index = 0
+    while index < position:
+        char = text[index]
+        if escape:
+            escape = False
+        elif char == "\\":
+            escape = True
+        elif char == '"':
+            in_double = not in_double
+        elif char == "`":
+            if text.startswith("```", index):
+                # Маркер fenced-блока, а не строковый литерал.
+                index += 2
+            else:
+                in_raw = not in_raw
+        index += 1
+    return in_double or in_raw
+
+
+_FENCE = re.compile(r"(?m)^[ \t]*```")
+
+
+def _fence_ranges(text: str) -> list[tuple[int, int]]:
+    """Диапазоны fenced-блоков: код в сообщении."""
+    ranges: list[tuple[int, int]] = []
+    start: int | None = None
+    for match in _FENCE.finditer(text):
+        if start is None:
+            start = match.start()
+        else:
+            ranges.append((start, match.end()))
+            start = None
+    if start is not None:
+        ranges.append((start, len(text)))
+    return ranges
+
+
+def _in_ranges(position: int, ranges: Sequence[tuple[int, int]]) -> bool:
+    return any(start <= position < end for start, end in ranges)
+
+
+def inside_string(text: str, position: int) -> bool:
+    """Публичная обёртка: позиция внутри строкового литерала."""
+    return _inside_string(text, position)
+
+
 def find_entities(
-    text: str, rules: Sequence[Rule] = RULES, lowered: str | None = None
+    text: str,
+    rules: Sequence[Rule] = RULES,
+    lowered: str | None = None,
+    code: bool = False,
 ) -> list[Finding]:
     """Прогнать все правила по тексту и вернуть находки без разрешения пересечений.
 
-    Пересечения здесь не разрешаются: «12 цифр, прошедшие Луну» — это и карта,
-    и, возможно, ИНН. Какое действие важнее, знает политика, поэтому решение
-    принимает `scan.scan_text`, а не детектор.
+    ``code`` — текст похож на исходник: селекторы вида `store.NewStore` вне
+    строковых литералов считаются кодом, а не логином.
     """
+
     findings: list[Finding] = []
     findings.extend(_number_findings(text))
+    fences = _fence_ranges(text) if "```" in text else []
     if lowered is None:
         lowered = text.casefold() if any(rule.precheck for rule in rules) else text
     for rule in rules:
@@ -343,6 +429,13 @@ def find_entities(
                 start, end = match.span(rule.group)
             else:
                 start, end = match.span(0)
+            if (
+                rule.name == "user"
+                and _go_selector(value)
+                and not _inside_string(text, start)
+                and (code or _in_ranges(start, fences))
+            ):
+                continue
             if rule.clean is not None:
                 cleaned = rule.clean(value)
                 if cleaned != value:

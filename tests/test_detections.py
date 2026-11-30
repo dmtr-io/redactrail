@@ -27,6 +27,26 @@ class FindingTests(unittest.TestCase):
 
 
 class MergeTests(unittest.TestCase):
+    def test_str_has_no_value(self) -> None:
+        # В тексты ошибок не должно попадать значение находки.
+        self.assertEqual(str(Finding(0, 4, "phone", "7999")), "phone[0:4]")
+
+    def test_tail_value_taken_from_text(self) -> None:
+        text = "01234567890123456789"
+        mask = Finding(0, 20, "person", text)
+        block = Finding(5, 10, "secret_token", text[5:10])
+        result = merge([mask, block], ACTIONS, text=text)
+        self.assertEqual(
+            [(f.start, f.end, f.value) for f in result],
+            [(0, 5, "01234"), (5, 10, "56789"), (10, 20, "0123456789")],
+        )
+
+    def test_fallback_keeps_block_class(self) -> None:
+        mask = Finding(0, 10, "person", "x")
+        block = Finding(5, 15, "secret_token", "y")
+        result = merge([mask, block], ACTIONS, max_passes=0)
+        self.assertEqual([(f.start, f.end, f.klass) for f in result], [(0, 15, "secret_token")])
+
     def test_block_wins_over_mask(self) -> None:
         mask = Finding(0, 20, "person")
         block = Finding(5, 10, "secret_token")

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from redactrail import scan, services
+from redactrail import admin as admin_module
 from redactrail.policy import load_policy
 from datetime import date
 
@@ -141,6 +142,33 @@ class AdminTests(unittest.TestCase):
     def auth(self, **extra) -> dict:
         return {"X-Admin-Token": TOKEN, **extra}
 
+    def test_invalid_utf8_body_is_rejected(self) -> None:
+        origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        response = self.request("POST", "/api/settings", self.auth(**{"Origin": origin}), b"\xff\xfe")
+        self.assertEqual(response.status, 400)
+
+    def test_cross_site_fetch_is_denied(self) -> None:
+        # Чужая страница не должна ни читать админку, ни встраивать её.
+        cross = {"Sec-Fetch-Site": "cross-site"}
+        self.assertEqual(self.request("GET", "/api/state", cross).status, 401)
+        self.assertEqual(self.request("GET", "/", cross).status, 401)
+
+    def test_cross_site_post_is_denied(self) -> None:
+        origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        headers = {"Origin": origin, "Sec-Fetch-Site": "cross-site"}
+        self.assertEqual(self.request("POST", "/api/suggestions/s1/accept", headers).status, 403)
+
+    def test_same_origin_fetch_is_allowed(self) -> None:
+        response = self.request("GET", "/api/state", {"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(response.status, 200)
+
+    def test_page_denies_framing(self) -> None:
+        response = self.request("GET", "/", self.auth())
+        self.assertEqual(response.status, 200)
+        headers = {key.lower(): value for key, value in response.headers}
+        self.assertEqual(headers.get("x-frame-options"), "DENY")
+        self.assertIn("frame-ancestors 'none'", headers.get("content-security-policy", ""))
+
     def test_read_allowed_from_loopback_without_token(self) -> None:
         # локальному браузеру разрешено читать без токена: cookie может не прийти
         response = self.request("GET", "/api/state")
@@ -174,12 +202,29 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(data["stats"]["masked"]["person"], 3)
         self.assertEqual(data["mode"], "strict")
 
-    def test_candidate_value_only_for_allow(self) -> None:
-        ok = self.request("GET", "/api/candidates/s2", self.auth())
-        self.assertEqual(ok.status, 200)
-        self.assertEqual(ok.json()["value"], "7712345678")
-        denied = self.request("GET", "/api/candidates/s1", self.auth())
-        self.assertEqual(denied.status, 403)
+    def test_candidate_value_only_for_audit_findings(self) -> None:
+        # У кандидата в allow-лист значения нет (не хранится): только находки аудита.
+        for suggestion_id in ("s1", "s2"):
+            response = self.request("GET", f"/api/candidates/{suggestion_id}", self.auth())
+            self.assertEqual(response.status, 403)
+
+    def test_backups_are_pruned(self) -> None:
+        for _ in range(55):
+            self.server.state._backup_policy()
+        backups = list((self.root / "state" / "backups").glob("policy-*.json"))
+        self.assertLessEqual(len(backups), 50)
+
+    def test_rate_limit_returns_429(self) -> None:
+        statuses = [self.request("GET", "/api/state", self.auth()).status for _ in range(70)]
+        self.assertIn(429, statuses)
+
+    def test_dashboard_does_not_expose_sessions_path(self) -> None:
+        data = self.request("GET", "/api/dashboard", self.auth()).json()
+        self.assertEqual(data["review"]["sessions"], "<sessions>")
+
+    def test_candidate_value_requires_token(self) -> None:
+        # Значения ПДн — только по явному клику из админки (с токеном).
+        self.assertEqual(self.request("GET", "/api/candidates/s2").status, 401)
 
     def test_accept_and_reject_are_recorded(self) -> None:
         self.assertEqual(self.request("POST", "/api/suggestions/s1/accept", self.auth()).status, 200)
@@ -884,6 +929,37 @@ class AdminTests(unittest.TestCase):
             body=self.help_body({"class": "phone", "hash": "a" * 16, "length": 11}),
         )
         self.assertEqual(response.status, 403)
+
+
+class AdminUrlTests(unittest.TestCase):
+    def test_url_file_has_no_token(self) -> None:
+        with support.scratch_dir() as tmp:
+            url = admin_module.write_admin_url(tmp, 8788, "secret-token")
+            self.assertTrue(url.endswith("?token=secret-token"))
+            text = (tmp / "state" / "admin-url.txt").read_text(encoding="utf-8")
+            self.assertEqual(text.strip(), "http://127.0.0.1:8788/")
+            self.assertNotIn("secret-token", text)
+
+
+class AdminWithoutPolicyTests(unittest.TestCase):
+    def test_starts_without_policy_file(self) -> None:
+        # Админка должна подниматься на пустом каталоге: политика по умолчанию.
+        with support.scratch_dir() as tmp:
+            server = build_server(port=0, root=tmp, token=TOKEN)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+                try:
+                    connection.request("GET", "/api/state")
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())["mode"], "strict")
+                finally:
+                    connection.close()
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

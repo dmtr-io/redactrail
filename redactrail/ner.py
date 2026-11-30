@@ -527,6 +527,15 @@ def _coalesce(text: str, findings: Sequence[Finding]) -> list[Finding]:
     return merged
 
 
+def _surname_matches(word: str) -> bool:
+    """Фамилия в словаре с учётом женской формы: «иванова» → «иванов»."""
+    if word in ru_names.SURNAMES:
+        return True
+    if word.endswith(("а", "я")) and word[:-1] in ru_names.SURNAMES:
+        return True
+    return word + "а" in ru_names.SURNAMES or word + "я" in ru_names.SURNAMES
+
+
 def find_lowercase_persons(text: str, tokens: Sequence[Token] | None = None) -> list[Finding]:
     """ФИО строчными и со смешанным регистром: «иван петрович», «Иван петрович».
 
@@ -548,7 +557,7 @@ def find_lowercase_persons(text: str, tokens: Sequence[Token] | None = None) -> 
             continue
         low_first = first.text.casefold()
         low_second = second.text.casefold()
-        if low_first in ru_names.SURNAMES and low_second in ru_names.FIRST_NAMES:
+        if _surname_matches(low_first) and low_second in ru_names.FIRST_NAMES:
             last = index + 1
             if last + 1 < len(tokens):
                 patronymic = tokens[last + 1]
@@ -558,6 +567,9 @@ def find_lowercase_persons(text: str, tokens: Sequence[Token] | None = None) -> 
                     and _gap_is_space(text, tokens[last], patronymic)
                 ):
                     last += 1
+        elif low_first in ru_names.FIRST_NAMES and _surname_matches(low_second):
+            # «иван иванов», «иван иванова»: имя, затем фамилия.
+            last = index + 1
         elif low_first in ru_names.FIRST_NAMES and low_second in ru_names.PATRONYMICS:
             # «Иван Петрович петрович»: имя с заглавной, отчество строчными.
             last = index + 1

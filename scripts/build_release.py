@@ -1,7 +1,7 @@
 """Собрать архив релиза: только отслеживаемые git файлы, без state/audit/policy.json.
 
     python scripts/build_release.py
-    python scripts/build_release.py --version 0.1.0 --out dist
+    python scripts/build_release.py --version 0.1.53 --out dist
 
 Архив ложится в `dist/redactrail-<версия>.zip`, рядом — `SHA256SUMS`.
 Установщик `install.ps1` качает именно эти файлы из GitHub Release.

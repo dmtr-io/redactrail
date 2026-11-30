@@ -26,12 +26,15 @@
 | Один модуль тестов | `python -m unittest tests.test_scan -v` |
 | Гейт бенчмарка (как в CI) | `python scripts/bench_detectors.py --corpus tests/corpus/pii_bench.jsonl --gate` |
 | Прокси и админка одним процессом | `python -m redactrail.app` |
+| Меню управления (старт/стоп/статус/логи) | `.\menu.cmd` |
 | Только админка | `python -m redactrail.admin --root . --port 8788 --no-browser` |
 | Только прокси | `python -m redactrail.proxy` |
 | Ночной аудит | `python -m redactrail.review --days 1 --limit 50` |
 | Проверка утечек | `python -m redactrail.verify` |
+| Синтаксис (как в CI) | `python -m compileall -q redactrail tests scripts` |
+| Импорт точек входа (как в CI) | `python -c "import redactrail, redactrail.app, redactrail.admin, redactrail.review, redactrail.verify"` |
 | Собрать релизный архив | `python scripts/build_release.py` |
-| Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.0.zip -NoPython -NoStart` |
+| Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.53.zip -NoPython -NoStart` |
 | Скан секретов локально | `gitleaks detect --source . --redact -v` (gitleaks 8.30.1) |
 
 Перед коммитом должны проходить тесты, гейт бенчмарка и скан секретов.
@@ -85,10 +88,13 @@ redactrail/
   checksums.py    контрольные суммы ИНН/СНИЛС/карт
   pseudonym.py    ключ и таблица токенов на запрос
   policy.py       загрузка политики, allow, extra_rules
+  atomic.py       атомарная запись файлов (временный файл + os.replace)
   audit.py        журнал запросов, блокировки, статистика
   oplog.py        журнал операций для админки
   admin.py        HTTP-админка: очередь, правила, процессы
+  admin_page.py   HTML/JS-страница админки (шаблон)
   review.py       ночной аудит сессий локальной моделью
+  sessions.py     чтение сессий DSH (zstd/JSONL), текстовые блоки, курсор
   recover.py      восстановление значений по хешу (по клику)
   rules.py        просмотр и правка правил
   rule_suggest.py предложения регулярных правил
@@ -98,7 +104,7 @@ redactrail/
   runtime.py      настройка консольного вывода
 scripts/          установка автозапуска, релиз, корпус, бенчмарк, демо
 tests/            unit-тесты и синтетический корпус (pii_bench.jsonl)
-docs/             threat model, аудит, админка, правила, хранилище
+docs/             threat model, аудит, админка, правила, хранилище, ADR (decisions/)
 install.ps1       установщик; uninstall.ps1 — удаление
 policy.example.json  публичный пример политики
 ```

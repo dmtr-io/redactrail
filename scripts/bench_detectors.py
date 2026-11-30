@@ -113,12 +113,14 @@ def bench(docs: list[dict], policy) -> dict:
             stats["tp"] += overlap_tp
             stats["value"] += value_tp
         # ложные срабатывания считаем по всем предсказаниям классов, где есть разметка
+        # ложные срабатывания считаем по всем предсказаниям, включая классы без разметки
         for klass, preds_of_class in pred_by_class.items():
-            if klass not in classes:
-                continue
             truth_of_class = by_class.get(klass, [])
             _, fp, _ = match(truth_of_class, preds_of_class, "overlap")
-            classes[klass]["fp"] += fp
+            stats = classes.setdefault(
+                klass, {"truth": 0, "tp": 0, "strict": 0, "value": 0, "fp": 0}
+            )
+            stats["fp"] += fp
     return {"classes": classes, "chars": chars, "latencies": latencies, "truth": total_truth}
 
 

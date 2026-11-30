@@ -40,12 +40,33 @@ from .audit import RECORD_VERSION, AuditJournal, append_line
 from .oplog import OpLog
 from .policy import Policy, load_policy
 from .pseudonym import Pseudonymizer, load_or_create_key
-from .sanitizer import BlockedRequest, BlockEvent, Sanitizer, restore_json, restore_tokens
+from .sanitizer import (
+    BlockedRequest,
+    BlockEvent,
+    Sanitizer,
+    has_unresolved_tool_use,
+    is_protected_source,
+    login_tokens_outside,
+    restore_json,
+    restore_tokens,
+    suspicious_login_tokens,
+    unresolved_in_paths,
+    unresolved_in_source_content,
+    unresolved_tokens,
+)
 from .runtime import enable_utf8_output
 
 DEFAULT_PORT = 8787
+#: Предел ожидания строки SSE от провайдера, секунды.
+STREAM_READ_TIMEOUT = float(os.environ.get("REDACTRAIL_STREAM_TIMEOUT", "60"))
+#: Предел накопления одного блока в стриме (символы), защита памяти.
+MAX_STREAM_BUFFER = int(os.environ.get("REDACTRAIL_STREAM_MAX_BUFFER", str(32 * 1024 * 1024)))
+#: Жёстко блокировать запрос сверх `limits.request_chars` (по умолчанию — только журнал).
+ENFORCE_LIMITS = os.environ.get("REDACTRAIL_ENFORCE_LIMITS") == "1"
 DEFAULT_UPSTREAM = "https://api.deepseek.com"
 MAX_BODY_BYTES = 16 * 1024 * 1024
+#: Предел ожидания тела запроса от клиента, секунды (slow-loris).
+READ_TIMEOUT = float(os.environ.get("REDACTRAIL_READ_TIMEOUT", "30"))
 BLOCK_LOG_LIMIT = 200
 
 #: Блокировки структуры (а не содержимого): их пишем в журнал из транспорта,
@@ -94,9 +115,17 @@ class SseRestorer:
     рано. На `content_block_stop` остаток отдаётся с разворотом.
     """
 
-    def __init__(self, table: Mapping[str, Any], restore_text: bool = False) -> None:
+    def __init__(
+        self,
+        table: Mapping[str, Any],
+        restore_text: bool = False,
+        restore_tool_use: bool = True,
+        block_unresolved: bool = False,
+    ) -> None:
         self.table = table
         self.restore_text = restore_text
+        self.restore_tool_use = restore_tool_use
+        self.block_unresolved = block_unresolved
         self._buffering: set[int] = set()
         self._partial: dict[int, str] = {}
         self._text_buffers: dict[int, str] = {}
@@ -104,6 +133,10 @@ class SseRestorer:
         self._delta_kinds: dict[int, tuple[str, str]] = {}
         #: Придерживаем столько символов, сколько может занять самый длинный токен.
         self._holdback = max((len(token) for token in table), default=0) if restore_text else 0
+        #: Неразвёрнутый токен в tool_use: поток обрывается понятной ошибкой.
+        self.failed = False
+        #: Сколько токенов осталось в тексте (заглушки, значения нет в таблице).
+        self.unresolved_text = 0
 
     def handle(self, event: str | None, data: str) -> list[str]:
         try:
@@ -129,7 +162,13 @@ class SseRestorer:
                 delta = payload.get("delta") or {}
                 delta_type = delta.get("type")
                 if index in self._buffering and delta_type == "input_json_delta":
-                    self._partial[index] += str(delta.get("partial_json", ""))
+                    partial = self._partial[index] + str(delta.get("partial_json", ""))
+                    if len(partial) > MAX_STREAM_BUFFER:
+                        self._buffering.discard(index)
+                        self._partial.pop(index, None)
+                        self.failed = True
+                        return [self._error_frame()]
+                    self._partial[index] = partial
                     return []
                 if delta_type in ("text_delta", "thinking_delta") and self.restore_text:
                     if index not in self._text_buffers:
@@ -155,6 +194,10 @@ class SseRestorer:
         и в поток уйдёт «[[PER» отдельно от «SON_…]]».
         """
         buffer = self._text_buffers[index] + text
+        if len(buffer) > MAX_STREAM_BUFFER:
+            self._text_buffers.pop(index, None)
+            self.failed = True
+            return [self._error_frame()]
         release = max(0, len(buffer) - self._holdback)
         # Если граница попадает внутрь ещё не закрытого «[[…» (включая одиночную «[»),
         # сдвигаем её к началу этой скобки.
@@ -171,6 +214,7 @@ class SseRestorer:
         head, tail = buffer[:release], buffer[release:]
         self._text_buffers[index] = tail
         restored = restore_tokens(head, self.table)
+        self.unresolved_text += unresolved_tokens(restored)
         if not restored:
             return []
         return [
@@ -192,6 +236,7 @@ class SseRestorer:
         kind, field = self._delta_kinds.pop(index, ("text_delta", "text"))
         frames: list[str] = []
         restored = restore_tokens(tail, self.table) if tail else ""
+        self.unresolved_text += unresolved_tokens(restored)
         if restored:
             frames.append(
                 self._frame(
@@ -212,7 +257,29 @@ class SseRestorer:
     def _flush_tool(self, index: int, event: str | None, data: str) -> list[str]:
         self._buffering.discard(index)
         raw = self._partial.pop(index, "")
-        restored = self._restore(raw)
+        if not self.restore_tool_use:
+            restored = raw
+        else:
+            try:
+                raw_parsed = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                raw_parsed = {}
+            if is_protected_source(raw_parsed) and login_tokens_outside(raw_parsed):
+                if self.block_unresolved:
+                    self.failed = True
+                    return [self._error_frame()]
+                self.unresolved_text += 1
+            restored = self._restore(raw)
+            try:
+                parsed = json.loads(restored) if restored else {}
+            except json.JSONDecodeError:
+                parsed = {}
+            if unresolved_in_paths(parsed) or (
+                self.block_unresolved and unresolved_in_source_content(parsed)
+            ):
+                self.failed = True
+                return [self._error_frame()]
+
         frames: list[str] = []
         if restored:
             frames.append(
@@ -247,6 +314,17 @@ class SseRestorer:
             return f"event: {event}\ndata: {data}\n\n"
         return f"data: {data}\n\n"
 
+    @staticmethod
+    def _error_frame() -> str:
+        payload = {
+            "type": "error",
+            "error": {
+                "type": "restore_error",
+                "message": "ответ содержит неразвёрнутый токен в tool_use — повторите запрос",
+            },
+        }
+        return f"event: error\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
 
 class ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -278,7 +356,6 @@ class ProxyServer(ThreadingHTTPServer):
         self.audit = AuditJournal(directory=audit_dir, retention_days=policy.limits.retention_days)
         self.audit.prune()
         self.audit.seed()
-        self.sanitizer = Sanitizer(policy, pseudonymizer, on_block=self._on_block)
         self._log(
             "proxy_start",
             port=address[1],
@@ -347,17 +424,14 @@ class ProxyServer(ThreadingHTTPServer):
             try:
                 policy = load_policy(self._policy_path)
             except Exception as error:  # noqa: BLE001 - плохой файл не повод падать
-                print(f"[redactrail] политика не перезагружена: {error}", file=sys.stderr)
                 self._log("policy_reload_failed", error=str(error))
                 self._policy_mtime = mtime
                 return
             if self._mode_override:
                 policy = policy.with_mode(self._mode_override)
             self.policy = policy
-            self.sanitizer = Sanitizer(policy, self.pseudonymizer, on_block=self._on_block)
             self._policy_mtime = mtime
             self._log("policy_reload", mode=policy.mode)
-            print("[redactrail] политика перезагружена", file=sys.stderr)
 
     def _on_block(self, event: BlockEvent) -> None:
         self.block_log.add(event, decision=self.policy.mode)
@@ -434,7 +508,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            result = self.server.sanitizer.sanitize(payload)
+            sanitizer = Sanitizer(self.server.policy, self.server.pseudonymizer, on_block=self.server._on_block)
+            started = time.monotonic()
+            result = sanitizer.sanitize(payload)
+            self._check_limits(sanitizer, (time.monotonic() - started) * 1000.0)
         except BlockedRequest as blocked:
             self.server.audit.record(self.server.policy.mode, {}, blocked.klass, len(body))
             self.server.dump_cache_stats()
@@ -463,6 +540,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self._forward(result.payload, result.table, stream)
 
     def _read_body(self) -> bytes | None:
+        if self.headers.get("Transfer-Encoding"):
+            self._send_blocked(400, "unknown_field", "Transfer-Encoding не поддерживается")
+            return None
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -474,7 +554,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if length > MAX_BODY_BYTES:
             self._send_blocked(400, "oversize", "тело запроса слишком велико")
             return None
-        return self.rfile.read(length)
+        try:
+            self.connection.settimeout(READ_TIMEOUT)
+            return self.rfile.read(length)
+        except TimeoutError:
+            self._send_blocked(408, "internal", "клиент не прислал тело за отведённое время")
+            return None
+        except OSError:
+            return None
 
     # --- пересылка -----------------------------------------------------
 
@@ -547,13 +634,49 @@ class ProxyHandler(BaseHTTPRequestHandler):
         headers["Connection"] = "close"
         return headers
 
+    def _check_limits(self, sanitizer: Sanitizer, elapsed_ms: float) -> None:
+        """Исполнить `limits`: медленный разбор — в журнал, размер — по флагу.
+
+        Жёсткая блокировка по размеру включается `REDACTRAIL_ENFORCE_LIMITS=1`:
+        по умолчанию пишем предупреждение, чтобы не рвать рабочие запросы.
+        """
+        limits = self.server.policy.limits
+        chars = sanitizer.text_chars
+        budget_ms = limits.budget_ms * max(1.0, chars / 100_000.0)
+        if elapsed_ms > budget_ms:
+            self.server._log(
+                "scan_slow", ms=round(elapsed_ms), budget=round(budget_ms), chars=chars
+            )
+        if chars > limits.request_chars:
+            self.server._log(
+                "request_over_limit",
+                chars=chars,
+                limit=limits.request_chars,
+                enforced=ENFORCE_LIMITS,
+            )
+            if ENFORCE_LIMITS:
+                raise BlockedRequest(
+                    "limits",
+                    f"в запросе {chars} символов текста, предел {limits.request_chars}: "
+                    "поднимите limits.request_chars",
+                )
+
     def _relay_stream(self, response, table: Mapping[str, Any]) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
-        restorer = SseRestorer(table, restore_text=self.server.policy.restore.text)
+        restorer = SseRestorer(
+            table,
+            restore_text=self.server.policy.restore.text,
+            restore_tool_use=self.server.policy.restore.tool_use,
+            block_unresolved=self.server.policy.restore.block_unresolved,
+        )
+        try:
+            response.fp.raw._sock.settimeout(STREAM_READ_TIMEOUT)  # type: ignore[attr-defined]
+        except (AttributeError, OSError):
+            pass
         event: str | None = None
         data_lines: list[str] = []
         try:
@@ -567,6 +690,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         for frame in restorer.handle(event, "\n".join(data_lines)):
                             self.wfile.write(frame.encode("utf-8"))
                         self.wfile.flush()
+                        if restorer.failed:
+                            break
                     event, data_lines = None, []
                     continue
                 if line.startswith("event:"):
@@ -578,10 +703,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 for frame in restorer.handle(event, "\n".join(data_lines)):
                     self.wfile.write(frame.encode("utf-8"))
                 self.wfile.flush()
+        except TimeoutError:
+            self.server._log("stream_timeout", timeout=STREAM_READ_TIMEOUT)
+            try:
+                self.wfile.write(restorer._error_frame().encode("utf-8"))
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except OSError as error:
+            self.server._log("stream_broken", error=str(error))
         finally:
             self.close_connection = True
+        if restorer.unresolved_text:
+            self.server._log("restore_unresolved", count=restorer.unresolved_text)
 
     def _relay_json(self, response, table: Mapping[str, Any]) -> None:
         body = response.read()
@@ -591,7 +727,39 @@ class ProxyHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._send_bytes(response.status, content_type, body)
             return
-        restored = restore_json(parsed, table)
+        strict = self.server.policy.restore.block_unresolved
+        restored = restore_json(
+            parsed,
+            table,
+            text=self.server.policy.restore.text,
+            tool_use=self.server.policy.restore.tool_use,
+        )
+        leftover = unresolved_tokens(json.dumps(restored, ensure_ascii=False))
+        if leftover:
+            self.server._log("restore_unresolved", count=leftover)
+        if suspicious_login_tokens(parsed):
+            self.server._log("restore_suspicious")
+            if strict:
+                self._send_blocked(
+                    502,
+                    "restore",
+                    "модель перепутала идентификатор: токен логина вне строки в файле-исходнике — повторите запрос",
+                )
+                return
+        if self.server.policy.restore.tool_use and has_unresolved_tool_use(restored):
+            self._send_blocked(
+                502,
+                "restore",
+                "ответ содержит неразвёрнутый токен в пути tool_use — повторите запрос",
+            )
+            return
+        if strict and unresolved_in_source_content(restored):
+            self._send_blocked(
+                502,
+                "restore",
+                "ответ содержит неразвёрнутый токен в tool_use — повторите запрос",
+            )
+            return
         self._send_json(200, restored, content_type=content_type)
 
     def _relay_error(self, response) -> None:
@@ -643,9 +811,11 @@ def build_server(
     policy = load_policy(policy_path)
     if mode:
         policy = policy.with_mode(mode)
+    key_existed = Path(key_path).exists()
     pseudonymizer = Pseudonymizer(load_or_create_key(key_path))
     directory = Path(audit_dir) if audit_dir else None
     server = ProxyServer(("127.0.0.1", port), upstream, policy, pseudonymizer, directory)
+    server._log("key_loaded" if key_existed else "key_created")
     server._mode_override = mode
     return server
 
@@ -661,14 +831,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("strict", "audit", "off"), default=None)
     args = parser.parse_args(argv)
 
-    server = build_server(
-        port=args.port,
-        upstream=args.upstream,
-        policy_path=args.policy,
-        key_path=args.state,
-        audit_dir=args.audit_dir,
-        mode=args.mode,
-    )
+    try:
+        server = build_server(
+            port=args.port,
+            upstream=args.upstream,
+            policy_path=args.policy,
+            key_path=args.state,
+            audit_dir=args.audit_dir,
+            mode=args.mode,
+        )
+    except OSError as error:
+        print(f"[redactrail] не удалось занять порт {args.port}: {error}", file=sys.stderr)
+        return 2
     host, port = server.server_address[:2]
     print(f"[redactrail] {__version__}: http://{host}:{port} → {args.upstream} (режим {server.policy.mode})")
     try:

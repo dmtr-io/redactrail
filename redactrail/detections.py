@@ -44,7 +44,7 @@ class Finding:
         return self.start < other.end and other.start < self.end
 
     def __str__(self) -> str:  # pragma: no cover - отладочный вывод
-        return f"{self.klass}[{self.start}:{self.end}]={self.value!r}"
+        return f"{self.klass}[{self.start}:{self.end}]"
 
 
 def _rank(finding: Finding, actions: Mapping[str, str]) -> int:
@@ -52,13 +52,15 @@ def _rank(finding: Finding, actions: Mapping[str, str]) -> int:
 
 
 def _resolve_group(
-    group: Sequence[Finding], actions: Mapping[str, str]
+    group: Sequence[Finding], actions: Mapping[str, str], text: str | None = None
 ) -> list[Finding]:
     """Выбрать победителя в одной связной группе пересекающихся находок.
 
     Проигравшие не выбрасываются целиком: если находка выходит за пределы
     победителя, её «хвосты» остаются отдельными интервалами. Иначе блокировка
     внутри длинной маскированной фразы оставила бы её хвост открытым.
+    ``value`` хвоста берётся из текста, а не из исходной находки: иначе токен
+    считался бы по фрагменту, которого нет в маскируемом интервале.
     """
     winner_index = max(
         range(len(group)),
@@ -71,16 +73,28 @@ def _resolve_group(
             continue
         if finding.start < winner.start:
             result.append(
-                Finding(finding.start, winner.start, finding.klass, finding.value)
+                Finding(
+                    finding.start,
+                    winner.start,
+                    finding.klass,
+                    text[finding.start : winner.start] if text is not None else "",
+                )
             )
         if finding.end > winner.end:
             result.append(
-                Finding(winner.end, finding.end, finding.klass, finding.value)
+                Finding(
+                    winner.end,
+                    finding.end,
+                    finding.klass,
+                    text[winner.end : finding.end] if text is not None else "",
+                )
             )
     return result
 
 
-def _pass(items: Sequence[Finding], actions: Mapping[str, str]) -> list[Finding]:
+def _pass(
+    items: Sequence[Finding], actions: Mapping[str, str], text: str | None = None
+) -> list[Finding]:
     ordered = sorted(items, key=lambda f: (f.start, -f.length))
     out: list[Finding] = []
     index = 0
@@ -95,26 +109,31 @@ def _pass(items: Sequence[Finding], actions: Mapping[str, str]) -> list[Finding]
         if len(group) == 1:
             out.append(group[0])
         else:
-            out.extend(_resolve_group(group, actions))
+            out.extend(_resolve_group(group, actions, text))
         index = cursor
     return sorted(out, key=lambda f: (f.start, -f.length))
 
 
 def merge(
-    findings: Iterable[Finding], actions: Mapping[str, str], max_passes: int = 8
+    findings: Iterable[Finding],
+    actions: Mapping[str, str],
+    max_passes: int = 8,
+    text: str | None = None,
 ) -> list[Finding]:
     """Привести находки к отсортированному списку непересекающихся интервалов.
 
     Разрешение идёт в несколько проходов: обрезка «хвостов» может снова создать
     пересечения. За ``max_passes`` проходов сходится на любых реальных данных;
     если нет — остатки принудительно сливаются в один интервал, то есть текст
-    маскируется с избытком (fail-closed), а не с недостатком.
+    маскируется с избытком (fail-closed), а не с недостатком. Класс слитого
+    интервала — по максимальному рангу действия, чтобы блокировка не
+    «растворилась» в маске.
     """
     current = sorted(
         (f for f in findings if f.end > f.start), key=lambda f: (f.start, -f.length)
     )
     for _ in range(max_passes):
-        resolved = _pass(current, actions)
+        resolved = _pass(current, actions, text)
         if resolved == current:
             return resolved
         current = resolved
@@ -122,8 +141,14 @@ def merge(
     for finding in current:
         if merged and merged[-1].overlaps(finding):
             last = merged[-1]
+            start = last.start
+            end = max(last.end, finding.end)
+            best = max((last, finding), key=lambda f: (_rank(f, actions), f.length))
             merged[-1] = Finding(
-                last.start, max(last.end, finding.end), last.klass, last.value
+                start,
+                end,
+                best.klass,
+                text[start:end] if text is not None else "",
             )
         else:
             merged.append(finding)
