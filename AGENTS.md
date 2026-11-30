@@ -120,6 +120,37 @@ policy.example.json  публичный пример политики
 - для изменений установщика — прогон `install.ps1`/`uninstall.ps1` из архива;
 - CI зелёный, включая `Secret scan` и `Installer smoke test`.
 
+## Пуш и релиз (особенности, проверено на 0.1.53)
+
+1. **Пуш требует полного доступа.** В песочнице credential helper Git падает
+   (`couldn't create signal pipe, Win32 error 5` → `could not read Username`).
+   Запускайте `git push` с `sandbox_permissions: danger-full-access`.
+2. **`GIT_TERMINAL_PROMPT` задаётся как переменная PowerShell:**
+   `$env:GIT_TERMINAL_PROMPT='0'`; запись `GIT_TERMINAL_PROMPT=0` в pwsh — ошибка.
+3. **Порядок:** сначала `git push origin main`, затем `git push origin vX.Y.Z`.
+   Пуш тега запускает `.github/workflows/release.yml`: он собирает архив,
+   `SHA256SUMS` и `install.ps1` и **сам создаёт GitHub Release**
+   (`--generate-notes`). Руками релиз не создавать — будет дубль.
+4. **`.gitleaksignore` хранит отпечатки истории.** При squash старые записи
+   (`<commit>:<file>:<rule>:<line>`) удалять нельзя, если коммит ещё достижим:
+   иначе CI падает на шаге «Scan history». Для актуального дерева синтетические
+   секреты помечаются inline-комментарием `# gitleaks:allow`.
+5. **Локального `gitleaks` нет**, скачать бинарь в песочнице не удаётся: перед
+   пушем проверяем секреты своим сканом, а арбитр — CI-шаг «Secret scan».
+6. **Тег указывает на релизный коммит.** CI-фиксы после тега остаются на `main`
+   отдельным коммитом; опубликованный тег не перемещать.
+7. **Хеш локального архива ≠ хеш ассета на GitHub:** workflow пересобирает архив
+   на Linux через `git archive` (нормализация переводов строк). Сверяйте
+   `digest` ассета через API релиза, а не локальный `SHA256SUMS`.
+8. **После пуша проверить:** `git ls-remote origin refs/heads/main 'refs/tags/v*'`,
+   прогоны Actions через API (`gh` не установлен), наличие ассетов релиза.
+9. **Правка PowerShell-скриптов с кириллицей:** edit-инструмент снимает BOM.
+   После правки вернуть UTF-8 BOM и проверить парсером PowerShell 5.1, иначе
+   установщик падает с «The string is missing the terminator».
+10. **Squash:** сначала резервная ветка (`pre-squash-<дата>`), затем
+    `git reset --soft origin/main`; проверить `git diff <ветка> HEAD` — должны
+    остаться только изменения версии/документации.
+
 ## Чего не делать
 
 - не добавлять сторонние зависимости и не превращать проект в «фреймворк»;
