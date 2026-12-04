@@ -348,6 +348,39 @@ def _go_selector(value: str) -> bool:
     return bool(dot and right) and left[:1].islower() and right[:1].isupper()
 
 
+def _path_login(text: str, position: int) -> bool:
+    """Логин из пути (`C:\\Users\\...`, `/home/...`) — его маскирует _USER_PATH."""
+    prefix = text[max(0, position - 80) : position].casefold().replace("\\", "/")
+    return "/users/" in prefix or "/home/" in prefix or "/пользователи/" in prefix
+
+
+def _in_comment(text: str, position: int) -> bool:
+    """Позиция в комментарии кода: там логин — это проза, маскировать нужно.
+
+    Проверка намеренно консервативная (без разбора строк): если сомневаемся,
+    считаем комментарием и оставляем маскирование.
+    """
+    line_start = text.rfind("\n", 0, position) + 1
+    line = text[position - 80 : position] if position - 80 > line_start else text[line_start:position]
+    if "//" in line or line.lstrip().startswith(("#", "--")):
+        return True
+    before = text[:position]
+    return before.rfind("/*") > before.rfind("*/")
+
+
+_CREDENTIAL = re.compile(
+    r"(?i)\b(login|username|user|email|e-mail|account|password|passwd|pass|auth|token|credential)\b"
+)
+
+
+def _credential_context(text: str, position: int) -> bool:
+    """Рядом слово-ключ логина/конфига? Тогда значение в строке кода — ПДн."""
+    line_start = text.rfind("\n", 0, position) + 1
+    line_end = text.find("\n", position)
+    line_end = len(text) if line_end < 0 else line_end
+    return bool(_CREDENTIAL.search(text[line_start:line_end]))
+
+
 def _inside_string(text: str, position: int) -> bool:
     """Находка внутри строкового литерала (кавычки/бэктики)? Логин в строке — ПДн."""
     in_double = False
@@ -429,13 +462,18 @@ def find_entities(
                 start, end = match.span(rule.group)
             else:
                 start, end = match.span(0)
-            if (
-                rule.name == "user"
-                and _go_selector(value)
-                and not _inside_string(text, start)
-                and (code or _in_ranges(start, fences))
-            ):
-                continue
+            if rule.name == "user" and (code or _in_ranges(start, fences)):
+                # Комментарии и path-логины — проза даже внутри кода.
+                if _path_login(text, start) or _in_comment(text, start):
+                    pass
+                elif _inside_string(text, start):
+                    # V1/B′: `time.Date` в строке кода — селектор, не логин,
+                    # если рядом нет слова-ключа логина/конфига.
+                    if _go_selector(value) and not _credential_context(text, start):
+                        continue
+                elif "." in value:
+                    # V1/A′: `a.b` вне строк в коде — идентификатор, не логин.
+                    continue
             if rule.clean is not None:
                 cleaned = rule.clean(value)
                 if cleaned != value:
