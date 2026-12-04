@@ -373,12 +373,18 @@ _CREDENTIAL = re.compile(
 )
 
 
-def _credential_context(text: str, position: int) -> bool:
-    """Рядом слово-ключ логина/конфига? Тогда значение в строке кода — ПДн."""
-    line_start = text.rfind("\n", 0, position) + 1
-    line_end = text.find("\n", position)
+def _credential_context(text: str, start: int, end: int) -> bool:
+    """Рядом слово-ключ логина/конфига? Тогда значение в строке кода — ПДн.
+
+    Само значение исключается: `user.name` не становится «контекстом» из-за
+    собственной левой части.
+    """
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
     line_end = len(text) if line_end < 0 else line_end
-    return bool(_CREDENTIAL.search(text[line_start:line_end]))
+    before = text[line_start:start]
+    after = text[end:line_end]
+    return bool(_CREDENTIAL.search(before + " " + after))
 
 
 def _inside_string(text: str, position: int) -> bool:
@@ -437,6 +443,7 @@ def find_entities(
     rules: Sequence[Rule] = RULES,
     lowered: str | None = None,
     code: bool = False,
+    stats: dict[str, int] | None = None,
 ) -> list[Finding]:
     """Прогнать все правила по тексту и вернуть находки без разрешения пересечений.
 
@@ -463,16 +470,15 @@ def find_entities(
             else:
                 start, end = match.span(0)
             if rule.name == "user" and (code or _in_ranges(start, fences)):
-                # Комментарии и path-логины — проза даже внутри кода.
+                # V2: в коде логин маскируется только при явном контексте:
+                # путь, комментарий или слово-ключ (login/user/email/...).
                 if _path_login(text, start) or _in_comment(text, start):
                     pass
-                elif _inside_string(text, start):
-                    # V1/B′: `time.Date` в строке кода — селектор, не логин,
-                    # если рядом нет слова-ключа логина/конфига.
-                    if _go_selector(value) and not _credential_context(text, start):
-                        continue
+                elif _credential_context(text, start, end):
+                    pass
                 elif "." in value:
-                    # V1/A′: `a.b` вне строк в коде — идентификатор, не логин.
+                    if stats is not None:
+                        stats["user_skipped"] = stats.get("user_skipped", 0) + 1
                     continue
             if rule.clean is not None:
                 cleaned = rule.clean(value)

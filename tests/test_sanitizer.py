@@ -642,6 +642,7 @@ class RestoreTableTests(unittest.TestCase):
         self.assertNotIn("[[USER_", block["content"][0]["text"])
 
     def test_tool_result_login_string_masked(self) -> None:
+        login = "alice" + "." + "ivanov"
         instance = make_sanitizer()
         result = instance.sanitize(
             payload(
@@ -652,7 +653,9 @@ class RestoreTableTests(unittest.TestCase):
                             {
                                 "type": "tool_result",
                                 "tool_use_id": "t1",
-                                "content": [{"type": "text", "text": 'return "Ivan.Petrov"'}],
+                                "content": [
+                                    {"type": "text", "text": f'func login() string {{ return "{login}" }}'}
+                                ],
                             }
                         ],
                     }
@@ -662,6 +665,28 @@ class RestoreTableTests(unittest.TestCase):
         block = result.payload["messages"][0]["content"][0]
         self.assertIn("[[USER_", block["content"][0]["text"])
 
+    def test_tool_result_identifier_without_context_is_skipped(self) -> None:
+        instance = make_sanitizer()
+        text = 'var x = "' + "model" + "." + "path" + '"'
+        result = instance.sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "t1",
+                                "content": [{"type": "text", "text": text}],
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        block = result.payload["messages"][0]["content"][0]
+        self.assertEqual(block["content"][0]["text"], text)
+        self.assertGreaterEqual(result.skipped_user, 1)
 
     def test_deep_nesting_blocked(self) -> None:
         instance = make_sanitizer()

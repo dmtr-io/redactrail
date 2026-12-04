@@ -213,6 +213,7 @@ class AuditJournal:
         blocked: str | None = None,
         payload_bytes: int = 0,
         tokens: Mapping[str, Iterable[str]] | None = None,
+        skipped_user: int = 0,
     ) -> None:
         with self._lock:
             today = date.today()
@@ -247,6 +248,8 @@ class AuditJournal:
                 "new": new,
                 "blocked": blocked,
             }
+            if skipped_user:
+                record["skipped_user"] = skipped_user
             path = self.directory / f"{today.isoformat()}.jsonl"
             append_line(path, json.dumps(record, ensure_ascii=False) + "\n")
 

@@ -23,6 +23,15 @@ class AppendTests(unittest.TestCase):
             self.assertEqual(record["v"], RECORD_VERSION)
             self.assertEqual(record["masked"]["person"], 2)
             self.assertEqual(record["bytes"], 100)
+            self.assertNotIn("skipped_user", record)
+
+    def test_record_includes_skipped_user_when_present(self) -> None:
+        with support.scratch_dir() as tmp:
+            journal = AuditJournal(tmp, retention_days=30)
+            journal.record("strict", {"user": 1}, None, 100, skipped_user=3)
+            lines = (tmp / f"{date.today().isoformat()}.jsonl").read_text(encoding="utf-8").splitlines()
+            record = json.loads(lines[0])
+            self.assertEqual(record["skipped_user"], 3)
 
     def test_concurrent_writes_do_not_interleave(self) -> None:
         with support.scratch_dir() as tmp:
