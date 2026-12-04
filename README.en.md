@@ -10,7 +10,7 @@ A local privacy proxy between **DeepSeek Harness** and the provider. It masks
 personal data, bank details and secrets in outbound requests and blocks request
 shapes it cannot parse. Standard library only.
 
-> **Status: 0.1.53, beta.** Scope: DeepSeek Harness only, Windows-first.
+> **Status: 0.1.54, beta.** Scope: DeepSeek Harness only, Windows-first.
 > This is not a DLP product and not a compliance guarantee.
 
 ## Installation (Windows)
@@ -196,6 +196,10 @@ Method and limitations: [docs/benchmark.md](docs/benchmark.md) (Russian).
 - Windows-only: Linux/macOS are untested.
 - **Provided AS IS**, without warranties; use at your own risk. The author does
   not guarantee PII protection and is not liable to the extent permitted by law.
+- In code (source files by `path`, `tool_result`, blocks with `package`/`func`/`:=`)
+  dotted identifiers outside strings and `pkg.Name` selectors are not masked as
+  logins; logins in prose, comments, paths and next to `login/user/email/...` are
+  masked. Skipped identifiers are counted in `audit/*.jsonl` as `skipped_user`.
 
 ## Security
 
@@ -209,7 +213,7 @@ Detailed documentation is currently in Russian:
 [docs/admin-ui.md](docs/admin-ui.md) · [docs/audit.md](docs/audit.md) ·
 [docs/benchmark.md](docs/benchmark.md) · [docs/rules.md](docs/rules.md) ·
 [docs/storage.md](docs/storage.md) · [docs/threat-model.md](docs/threat-model.md) ·
-[docs/dsh.md](docs/dsh.md).
+[docs/dsh.md](docs/dsh.md) · [docs/pii-code-context.md](docs/pii-code-context.md).
 
 ## Contributing and license
 

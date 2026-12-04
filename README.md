@@ -11,7 +11,7 @@
 структуры блокирует. Работает без внешних зависимостей, только стандартная
 библиотека Python.
 
-> **Статус: 0.1.53, beta.** Область — только DeepSeek Harness. Windows-first.
+> **Статус: 0.1.54, beta.** Область — только DeepSeek Harness. Windows-first.
 > Это не DLP и не юридическая гарантия: эвристики, локальные словари и правила.
 
 ## Установка (Windows)
@@ -242,9 +242,11 @@ python scripts/bench_detectors.py --corpus tests/corpus/pii_bench.jsonl --gate
 - **Поставляется «как есть»**, без гарантий; используете на свой страх и риск.
   Автор не гарантирует защиту персональных данных и не несёт ответственности
   в пределах, допускаемых применимым правом.
-- В коде (файлы-исходники по `path` инструмента, блоки с `package`/`func`/`:=`)
-  селекторы `pkg.Name` не маскируются как логины — иначе агент путает
-  идентификаторы; логины внутри строковых литералов маскируются.
+- В коде (файлы-исходники по `path`, `tool_result`, блоки с `package`/`func`/`:=`)
+  точечные идентификаторы вне строк и селекторы `pkg.Name` не маскируются как
+  логины; логины в прозе, комментариях, путях и рядом с `login/user/email/...`
+  маскируются. Пропущенные идентификаторы считаются в `audit/*.jsonl`
+  как `skipped_user`.
 
 ## Безопасность
 
@@ -257,7 +259,7 @@ python scripts/bench_detectors.py --corpus tests/corpus/pii_bench.jsonl --gate
 [docs/admin-ui.md](docs/admin-ui.md) · [docs/audit.md](docs/audit.md) ·
 [docs/benchmark.md](docs/benchmark.md) · [docs/rules.md](docs/rules.md) ·
 [docs/storage.md](docs/storage.md) · [docs/threat-model.md](docs/threat-model.md) ·
-[docs/dsh.md](docs/dsh.md) ·
+[docs/dsh.md](docs/dsh.md) · [docs/pii-code-context.md](docs/pii-code-context.md) ·
 [docs/decisions/](docs/decisions/README.md) (ADR)
 
 ## Вклад
