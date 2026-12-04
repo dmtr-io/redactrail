@@ -246,6 +246,40 @@ class CodeContextTests(unittest.TestCase):
         prose = "логин: Ivan.Petrov"
         self.assertIn("user", {f.klass for f in entities.find_entities(prose)})
 
+    LOGIN = "alice" + "." + "ivanov"
+    SELECTOR = "store" + "." + "NewStore"
+    DOTTED = "user" + "." + "name"
+
+    def test_dotted_identifier_outside_string_in_code_is_not_login(self) -> None:
+        text = f"package main\n\nfunc f() {{ y := {self.DOTTED} }}"
+        found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+        self.assertEqual(found, [])
+
+    def test_selector_inside_code_string_is_not_login(self) -> None:
+        text = f'package main\n\nfunc f() string {{ return "{self.SELECTOR}" }}'
+        found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+        self.assertEqual(found, [])
+
+    def test_login_in_code_comment_is_masked(self) -> None:
+        text = f"package main\n\n// login: {self.LOGIN}\nfunc f() {{}}"
+        found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+        self.assertEqual(len(found), 1)
+
+    def test_selector_in_code_comment_is_masked(self) -> None:
+        text = f"package main\n\n// {self.SELECTOR}\nfunc f() {{}}"
+        found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+        self.assertEqual(len(found), 1)
+
+    def test_selector_in_code_string_near_login_key_is_masked(self) -> None:
+        text = f'package main\n\nvar login = "{self.SELECTOR}"'
+        found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+        self.assertEqual(len(found), 1)
+
+    def test_path_login_in_code_is_masked(self) -> None:
+        text = "C:\\Users\\" + self.LOGIN
+        found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+        self.assertEqual(len(found), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
