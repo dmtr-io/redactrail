@@ -3,7 +3,7 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [0.1.54] — 2026-12-04
 
 ### Документация
 
@@ -17,6 +17,8 @@
   в definition of done про обновление документации подключения;
 - README: условие блокировки 502 уточнено — это `restore.block_unresolved`
   (по умолчанию предупреждение), а токен в пути `tool_use` блокируется всегда.
+- `docs/pii-code-context.md`: разбор `user`-нагрузки, безопасные варианты
+  сужения и внешние практики.
 
 ### Исправлено
 

@@ -34,7 +34,7 @@
 | Синтаксис (как в CI) | `python -m compileall -q redactrail tests scripts` |
 | Импорт точек входа (как в CI) | `python -c "import redactrail, redactrail.app, redactrail.admin, redactrail.review, redactrail.verify"` |
 | Собрать релизный архив | `python scripts/build_release.py` |
-| Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.53.zip -NoPython -NoStart` |
+| Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.54.zip -NoPython -NoStart` |
 | Скан секретов локально | `gitleaks detect --source . --redact -v` (gitleaks 8.30.1) |
 | Статус и health прокси | `powershell -ExecutionPolicy Bypass -File .\menu.ps1 -Action status` |
 | Поднять автозапуск сейчас | `schtasks /run /tn redactrail` |
@@ -106,7 +106,7 @@ redactrail/
   sanitizer.py    маскирование/блокировка запроса, склейка находок
   scan.py         координация детекторов
   detections.py   Finding, MASK/BLOCK, применение маски
-  entities.py     ФИО, организации, адреса (правила и словари)
+  entities.py     ФИО, организации, адреса, логины (в коде — только по контексту)
   ner.py          локальная NER-модель (опционально)
   ru_names.py     словари имён и отчеств
   checksums.py    контрольные суммы ИНН/СНИЛС/карт
@@ -133,6 +133,16 @@ install.ps1       установщик; uninstall.ps1 — удаление
 policy.example.json  публичный пример политики
 ```
 
+## Логины в коде (0.1.54)
+
+- `user` в коде маскируется только при контексте: слово-ключ
+  (`login/user/email/...`), комментарий (`//`, `#`, `--`, `/* */`) или
+  path-логин (`Users\`, `/home/`). Точечные идентификаторы вне строк и
+  селекторы `pkg.Name` в строках без ключа — не логины.
+- Пропуски считаются в `audit/*.jsonl` как `skipped_user` (значений нет).
+- Проза, строки в прозе и `extra_rules` работают как раньше; ослабление
+  правил — только осознанно, с тестом и прогоном корпуса.
+
 ## Определение готовности (definition of done)
 
 - `python -m unittest discover -s tests -t .` — зелёный;
@@ -147,7 +157,7 @@ policy.example.json  публичный пример политики
 - для изменений установщика — прогон `install.ps1`/`uninstall.ps1` из архива;
 - CI зелёный, включая `Secret scan` и `Installer smoke test`.
 
-## Пуш и релиз (особенности, проверено на 0.1.53)
+## Пуш и релиз (особенности, проверено на 0.1.54)
 
 1. **Пуш требует полного доступа.** В песочнице credential helper Git падает
    (`couldn't create signal pipe, Win32 error 5` → `could not read Username`).
