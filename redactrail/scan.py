@@ -66,7 +66,12 @@ def cache_stats() -> dict[str, int]:
         return {**_CACHE_STATS, "size": len(_CACHE), "limit": _CACHE_SIZE}
 
 
-def detect(text: str, policy: Policy, code: bool = False) -> list[Finding]:
+def detect(
+    text: str,
+    policy: Policy,
+    code: bool = False,
+    stats: dict[str, int] | None = None,
+) -> list[Finding]:
     """Все находки в тексте с разрешёнными пересечениями и применённым allow-списком.
 
     ``code`` — текст похож на исходник (см. `looks_like_code`): селекторы пакетов
@@ -83,7 +88,7 @@ def detect(text: str, policy: Policy, code: bool = False) -> list[Finding]:
             return list(cached)
         _CACHE_STATS["misses"] += 1
     normalized, mapping = normalize_with_map(text)
-    findings = _detect_raw(normalized, policy, code)
+    findings = _detect_raw(normalized, policy, code, stats)
     if mapping is not None:
         findings = _map_back(findings, mapping, text)
     with _CACHE_LOCK:
@@ -151,13 +156,18 @@ def _map_back(findings: Sequence[Finding], mapping: Sequence[int], text: str) ->
     return result
 
 
-def _detect_raw(text: str, policy: Policy, code: bool = False) -> list[Finding]:
+def _detect_raw(
+    text: str,
+    policy: Policy,
+    code: bool = False,
+    stats: dict[str, int] | None = None,
+) -> list[Finding]:
     findings: list[Finding] = []
     for start, end in _chunks(text, policy.limits.chunk_chars, CHUNK_OVERLAP):
         piece = text[start:end]
         lowered = piece.casefold()
         local: list[Finding] = []
-        local.extend(entities.find_entities(piece, lowered=lowered, code=code))
+        local.extend(entities.find_entities(piece, lowered=lowered, code=code, stats=stats))
         prefilter = policy.marker_prefilter
         if prefilter is not None and prefilter.search(lowered):
             local.extend(entities.marker_findings(piece, policy.marker_patterns))

@@ -534,7 +534,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         stream = bool(payload.get("stream"))
         self.server.audit.record(
-            self.server.policy.mode, result.classes, None, len(body), tokens=result.tokens
+            self.server.policy.mode,
+            result.classes,
+            None,
+            len(body),
+            tokens=result.tokens,
+            skipped_user=result.skipped_user,
         )
         self.server.dump_cache_stats()
         self._forward(result.payload, result.table, stream)

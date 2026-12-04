@@ -119,6 +119,8 @@ class SanitizeResult:
     #: Токены по классам: стабильные псевдонимы значений. По ним видно, сколько
     #: **разных** значений замаскировано, а не сколько раз сработало правило.
     tokens: dict[str, set[str]] = field(default_factory=dict)
+    #: Сколько `user`-значений в коде пропущено как идентификаторы (V2).
+    skipped_user: int = 0
 
 
 #: Расширения исходников: содержимое такого tool_use — код, а не проза.
@@ -237,6 +239,7 @@ class Sanitizer:
         self._classes = {}
         self.text_chars = 0
         self._tokens = {}
+        self._stats = {"user_skipped": 0}
         if self.policy.mode == "off":
             return SanitizeResult(dict(payload), {}, 0)
         if not isinstance(payload, Mapping):
@@ -248,6 +251,7 @@ class Sanitizer:
             self._count,
             dict(self._classes),
             {klass: set(tokens) for klass, tokens in self._tokens.items()},
+            skipped_user=self._stats["user_skipped"],
         )
 
     # --- верхний уровень ----------------------------------------------
@@ -537,7 +541,7 @@ class Sanitizer:
         self.text_chars += len(text)
         if code is None:
             code = self._tool_result_depth > 0 or scan.looks_like_code(text)
-        findings = scan.detect(text, self.policy, code=code)
+        findings = scan.detect(text, self.policy, code=code, stats=self._stats)
         for finding in findings:
             if self.policy.is_block(finding.klass):
                 self._notify(text, finding, where)
