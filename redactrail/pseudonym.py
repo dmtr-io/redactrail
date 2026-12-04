@@ -99,15 +99,21 @@ def normalize_value(klass: str, value: str) -> str:
 
 
 def _read_key(key_path: Path) -> bytes:
-    data = key_path.read_bytes().rstrip(b"\r\n")
+    data = key_path.read_bytes()
+    # Ключ — 32 случайных байта, поэтому CR/LF в конце может быть частью
+    # ключа, а не переводом строки. Срезаем только явный лишний перевод строки.
+    if len(data) == KEY_BYTES:
+        return data
+    if len(data) == KEY_BYTES + 1 and data.endswith(b"\n"):
+        return data[:-1]
+    if len(data) == KEY_BYTES + 2 and data.endswith(b"\r\n"):
+        return data[:-2]
     if len(data) < KEY_BYTES:
         raise ValueError(f"ключ {key_path} повреждён: {len(data)} байт вместо {KEY_BYTES}")
-    if len(data) > KEY_BYTES:
-        raise ValueError(
-            f"ключ {key_path} длиннее {KEY_BYTES} байт: удалите лишние байты "
-            "(иначе все псевдонимы сменятся)"
-        )
-    return data
+    raise ValueError(
+        f"ключ {key_path} длиннее {KEY_BYTES} байт: удалите лишние байты "
+        "(иначе все псевдонимы сменятся)"
+    )
 
 
 def _read_key_retry(key_path: Path) -> bytes:
@@ -118,6 +124,16 @@ def _read_key_retry(key_path: Path) -> bytes:
         except ValueError:
             time.sleep(0.02)
     return _read_key(key_path)
+
+
+def _write_all(descriptor: int, data: bytes) -> None:
+    """Записать все байты: `os.write` может записать меньше за один вызов."""
+    view = memoryview(data)
+    while view:
+        written = os.write(descriptor, view)
+        if written <= 0:
+            raise OSError("не удалось записать ключ целиком")
+        view = view[written:]
 
 
 def load_or_create_key(path: Path | str = DEFAULT_KEY_PATH) -> bytes:
@@ -149,7 +165,7 @@ def load_or_create_key(path: Path | str = DEFAULT_KEY_PATH) -> bytes:
         # Параллельный процесс уже создал ключ: читаем его.
         return _read_key_retry(key_path)
     try:
-        os.write(descriptor, key)
+        _write_all(descriptor, key)
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
