@@ -36,6 +36,10 @@
 | Собрать релизный архив | `python scripts/build_release.py` |
 | Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.53.zip -NoPython -NoStart` |
 | Скан секретов локально | `gitleaks detect --source . --redact -v` (gitleaks 8.30.1) |
+| Статус и health прокси | `powershell -ExecutionPolicy Bypass -File .\menu.ps1 -Action status` |
+| Поднять автозапуск сейчас | `schtasks /run /tn redactrail` |
+| Доказать, что DSH идёт через прокси | `Get-Content .\audit\$(Get-Date -Format yyyy-MM-dd).jsonl -Tail 1` |
+| Журнал единого процесса | `Get-Content .\state\app.log -Tail 20` |
 
 Перед коммитом должны проходить тесты, гейт бенчмарка и скан секретов.
 CI: `.github/workflows/ci.yml` (Windows-тесты, installer smoke, secret scan);
@@ -73,6 +77,26 @@ CI: `.github/workflows/ci.yml` (Windows-тесты, installer smoke, secret scan
 10. **Документация:** русский — основной, английские версии (`README.en.md`,
     `CONTRIBUTING.en.md`) держим в актуальном состоянии; CHANGELOG — Keep a
     Changelog. Ссылки на файлы должны работать.
+
+## DSH-интеграция (не ломать)
+
+Маршрут задаётся **двумя** рядками в `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`:
+`llm-deepseek-account.baseURL = http://127.0.0.1:8787/anthropic` и
+`deepseek-account.inferenceOrigin = http://127.0.0.1:8787`. Одного `baseURL` мало:
+сервис аккаунта не приложит токен, и провайдер ответит 401.
+
+- `desktopPlatform` в патч не добавлять: базовый слой DSH выставляет его сам
+  (`ctx.get('profileContext')?.name === 'desktop' && …`). Дубликат разъедется
+  при обновлении DSH.
+- Порядок: прокси (`/health` ok) → правка патча → перезапуск DSH → новая строка
+  в `audit/`. Если маршрут включён, а прокси лежит, DSH молчит без ошибок.
+- Автозапуск — задача `redactrail` (`scripts\install-autostart.ps1`), интерпретатор
+  берётся из `~/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python`.
+  Этот рантайм не удалять: без него задача не стартует.
+- Новая версия DSH с новыми полями запроса: сначала `policy.json`
+  (`request`, `extra_rules`), потом код. Неизвестное блокируется — правило 7.
+- Ручная проверка после правок этого рода: `.\menu.ps1 -Action status` и хвост
+  `audit/YYYY-MM-DD.jsonl` после одного запроса к модели.
 
 ## Карта кода
 
@@ -116,6 +140,9 @@ policy.example.json  публичный пример политики
 - gitleaks — без находок (ложные срабатывания помечены `gitleaks:allow` или
   `.gitleaksignore`, с комментарием, почему это синтетика);
 - затронутые документы и `CHANGELOG.md` обновлены;
+- если менялось подключение DSH (патч профиля, версия DSH, формат запросов) —
+  обновлены `README.md`, `README.en.md`, `docs/dsh.md` и раздел
+  «DSH-интеграция» в этом файле;
 - в diff нет секретов, локальных путей и имён пользователя;
 - для изменений установщика — прогон `install.ps1`/`uninstall.ps1` из архива;
 - CI зелёный, включая `Secret scan` и `Installer smoke test`.

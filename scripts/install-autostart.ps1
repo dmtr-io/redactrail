@@ -17,31 +17,38 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
-# Ищем python.exe, рядом с ним — pythonw.exe (без окна).
+# Ищем настоящий Python 3.12+: запускаем кандидата, а не доверяем Test-Path.
+# В PATH на Windows может стоять заглушка Microsoft Store: у неё есть и
+# python.exe, и pythonw.exe, но версии нет.
+function Test-Python312([string]$Exe) {
+    if (-not (Test-Path $Exe)) { return $false }
+    try {
+        $out = & $Exe -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $parts = ("$out".Trim() -split '\.')
+        return ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 12)
+    } catch { return $false }
+}
+
 $candidates = @()
 if ($env:REDACTRAIL_PYTHON) { $candidates += $env:REDACTRAIL_PYTHON }
 $candidates += (Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe')
 $onPath = Get-Command python -ErrorAction SilentlyContinue
 if ($onPath) { $candidates += $onPath.Source }
 
-$pythonw = $null
 $python = $null
 foreach ($candidate in $candidates) {
-    if (-not (Test-Path $candidate)) { continue }
-    $windowless = Join-Path (Split-Path -Parent $candidate) 'pythonw.exe'
-    if (Test-Path $windowless) { $pythonw = $windowless; $python = $candidate; break }
+    if (Test-Python312 $candidate) { $python = $candidate; break }
 }
 
-if (-not $pythonw) {
-    # Нет pythonw — запускаем python.exe, окно скроет планировщик.
-    foreach ($candidate in $candidates) {
-        if (Test-Path $candidate) { $python = $candidate; $pythonw = $candidate; break }
-    }
-}
-if (-not $pythonw) {
-    Write-Error 'Python 3.12+ не найден. Задайте REDACTRAIL_PYTHON.'
+if (-not $python) {
+    Write-Error 'Python 3.12+ не найден (в PATH может быть заглушка Microsoft Store). Задайте REDACTRAIL_PYTHON или установите Python с python.org.'
     exit 2
 }
+
+# Без pythonw задача запускалась бы с окном консоли; окно скроет планировщик.
+$pythonw = Join-Path (Split-Path -Parent $python) 'pythonw.exe'
+if (-not (Test-Path $pythonw)) { $pythonw = $python }
 
 # Совместимость с прежним именем: убираем старые задачи автозапуска.
 foreach ($legacy in @('redactrail-supervisor', 'privacy-proxy', 'privacy-proxy-supervisor', 'privacy-proxy-audit')) {

@@ -65,23 +65,84 @@ copy policy.example.json policy.json
 python -m redactrail.app
 ```
 
-Check `http://127.0.0.1:8787/health`; then point DSH at the proxy:
+## Connecting DSH
 
-```yaml
-- id: llm-deepseek-account
-  name: '@deepseek-ai/dsh-llm-deepseek-account'
-  config:
-    baseURL: http://127.0.0.1:8787/anthropic
-```
+DSH talks to `http://127.0.0.1:8787/anthropic`; the proxy masks the request,
+forwards it to `api.deepseek.com` and restores pseudonyms in the response. The
+DSH profile needs **two** entries: the provider address and the allowed token
+origin.
 
-Restart DSH. Rollback: restore `baseURL` and restart. The admin UI is at
-`http://127.0.0.1:8788/` and is opened manually.
+1. **Start the proxy and check its health.**
 
-Autostart without console windows (Windows):
+   ```powershell
+   .\menu.cmd                     # or: .\menu.ps1 -Action status
+   ```
+
+   `http://127.0.0.1:8787/health` → `{"status": "ok", "mode": "strict"}`.
+   Do not skip this: with the route enabled and the proxy down, DSH simply stops
+   answering.
+
+2. **Add both entries to the DSH profile patch.**
+   File: `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`
+   (on other machines — `$DSH_HOME/profiles/desktop/cordis.patch.yml`).
+
+   ```yaml
+   # ── redactrail: route model traffic through the local masker ──
+   - id: llm-deepseek-account
+     name: "@deepseek-ai/dsh-llm-deepseek-account"
+     config:
+       baseURL: http://127.0.0.1:8787/anthropic
+
+   # The account service issues a token only for the allowed inferenceOrigin;
+   # without this entry the proxy would receive an unauthenticated request.
+   - id: deepseek-account
+     name: "@deepseek-ai/dsh-deepseek-account"
+     config:
+       inferenceOrigin: http://127.0.0.1:8787
+   ```
+
+   Do not set `desktopPlatform`: the DSH base layer already sets it for desktop
+   profiles on macOS and Windows. The `/anthropic` suffix in `baseURL` is
+   required — the proxy strips it before `/v1/messages`.
+
+3. **Restart DSH and confirm traffic goes through the proxy.**
+
+   ```powershell
+   Get-Content .\audit\$(Get-Date -Format yyyy-MM-dd).jsonl -Tail 1
+   ```
+
+   A new line (`"mode": "strict"`, non-zero `bytes`) means the route works;
+   classes in `masked` show what was masked.
+
+**Rollback.** Remove both entries (or restore the file from a backup) and
+restart DSH.
+
+### When something is wrong
+
+| Symptom | Where to look |
+|---|---|
+| DSH stops answering | the proxy is down: `.\menu.ps1 -Action status`, `state\app.log`, `/health` |
+| 401 / "unauthorized" | `deepseek-account.inferenceOrigin` is missing or is not `http://127.0.0.1:8787` |
+| Proxy returns 502 | `restore.block_unresolved` is on and a `tool_use` value stayed pseudonymized: `docs/rules.md`, `audit\*.jsonl` |
+| Proxy returns `blocked` with a class | a rule fired: `audit\*.jsonl` (`"blocked"`), admin UI log; relax only deliberately (`allow`, `extra_rules`) |
+| Traffic flows but `audit` does not grow | DSH was not restarted, or `baseURL` did not apply: re-read `cordis.patch.yml` |
+| The `redactrail` task exists but the proxy does not start | no Python 3.12+: `state\app.log`, `REDACTRAIL_PYTHON` |
+
+Details — [docs/dsh.md](docs/dsh.md).
+
+## Autostart
+
+A scheduler task runs `pythonw.exe` without a console window or browser:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -NoAudit
 ```
+
+Autostart looks for the interpreter in `%USERPROFILE%\.dsh\dsh-runtimes\…`, then
+in `PATH`. On machines with the Microsoft Store stub, point `REDACTRAIL_PYTHON`
+at a real Python 3.12+.
+
+The admin UI is opened manually: **http://127.0.0.1:8788/**.
 
 ## Configuration
 
@@ -147,7 +208,8 @@ network. Report issues privately per [SECURITY.md](SECURITY.md); threat model in
 Detailed documentation is currently in Russian:
 [docs/admin-ui.md](docs/admin-ui.md) · [docs/audit.md](docs/audit.md) ·
 [docs/benchmark.md](docs/benchmark.md) · [docs/rules.md](docs/rules.md) ·
-[docs/storage.md](docs/storage.md) · [docs/threat-model.md](docs/threat-model.md).
+[docs/storage.md](docs/storage.md) · [docs/threat-model.md](docs/threat-model.md) ·
+[docs/dsh.md](docs/dsh.md).
 
 ## Contributing and license
 

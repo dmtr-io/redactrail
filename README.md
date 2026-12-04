@@ -99,24 +99,82 @@ python -m redactrail.app
 `uninstall`). Только прокси без админки: `.\run.cmd` или `.\run.ps1`
 (`-Port`, `-Mode audit`).
 
-Подключение DSH: в профиле (`profiles/desktop/cordis.patch.yml`) у
-`llm-deepseek-account` задать:
+## Подключение DSH
 
-```yaml
-- id: llm-deepseek-account
-  name: '@deepseek-ai/dsh-llm-deepseek-account'
-  config:
-    baseURL: http://127.0.0.1:8787/anthropic
-```
+DSH обращается к `http://127.0.0.1:8787/anthropic`, прокси маскирует запрос и
+пересылает его в `api.deepseek.com`, а ответ разворачивает обратно. Поэтому в
+профиле DSH нужны **два** изменения: адрес провайдера и разрешённый origin для
+токена аккаунта.
 
-Затем перезапустить DSH. Откат — вернуть `baseURL` и перезапустить.
+1. **Поднимите прокси и проверьте health.**
 
-Постоянная работа: задача планировщика через `pythonw.exe`, без консоли и без
-браузера:
+   ```powershell
+   .\menu.cmd                     # или: .\menu.ps1 -Action status
+   ```
+
+   `http://127.0.0.1:8787/health` → `{"status": "ok", "mode": "strict"}`.
+   Не пропускайте этот шаг: если маршрут в DSH включён, а прокси лежит, DSH
+   просто перестаёт отвечать на сообщения.
+
+2. **Добавьте оба рядка в патч профиля DSH.**
+   Файл: `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`
+   (на другой машине — `$DSH_HOME/profiles/desktop/cordis.patch.yml`).
+
+   ```yaml
+   # ── redactrail: трафик модели идёт через локальный маскировщик ──
+   - id: llm-deepseek-account
+     name: "@deepseek-ai/dsh-llm-deepseek-account"
+     config:
+       baseURL: http://127.0.0.1:8787/anthropic
+
+   # Сервис аккаунта выдаёт токен только для разрешённого inferenceOrigin;
+   # без этой записи прокси получил бы запрос без авторизации.
+   - id: deepseek-account
+     name: "@deepseek-ai/dsh-deepseek-account"
+     config:
+       inferenceOrigin: http://127.0.0.1:8787
+   ```
+
+   `desktopPlatform` задавать не нужно: базовый слой DSH уже выставляет его сам
+   для desktop-профиля на macOS и Windows. `/anthropic` в конце `baseURL`
+   обязателен — это префикс, который прокси срезает перед `/v1/messages`.
+
+3. **Перезапустите DSH и проверьте, что трафик пошёл через прокси.**
+
+   ```powershell
+   Get-Content .\audit\$(Get-Date -Format yyyy-MM-dd).jsonl -Tail 1
+   ```
+
+   Новая строка (`"mode": "strict"`, ненулевые `bytes`) — маршрут работает;
+   классы в `masked` показывают, что именно замаскировано.
+
+**Откат.** Уберите оба рядка (или верните файл из резервной копии) и
+перезапустите DSH.
+
+### Если что-то не работает
+
+| Симптом | Куда смотреть |
+|---|---|
+| DSH не отвечает на сообщения | прокси не запущен: `.\menu.ps1 -Action status`, `state\app.log`, `http://127.0.0.1:8787/health` |
+| DSH отвечает 401 / «unauthorized» | в патче нет `deepseek-account.inferenceOrigin` или он не равен `http://127.0.0.1:8787` |
+| Прокси отдаёт 502 | включён `restore.block_unresolved`, а в `tool_use` ответа остался псевдоним: `docs/rules.md`, `audit\*.jsonl` |
+| Прокси отвечает `blocked` с классом | сработало правило: `audit\*.jsonl` (`"blocked"`), админка → журнал; ослаблять только осознанно (`allow`, `extra_rules`) |
+| Трафик идёт, но в `audit` нет новых строк | DSH не перезапущен или `baseURL` не применился: перечитайте `cordis.patch.yml` |
+| Задача `redactrail` есть, а прокси не поднимается | нет Python 3.12+: `state\app.log`, `REDACTRAIL_PYTHON` |
+
+Подробности — [docs/dsh.md](docs/dsh.md).
+
+## Постоянная работа
+
+Задача планировщика через `pythonw.exe`, без консоли и без браузера:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -NoAudit
 ```
+
+Автозапуск берёт интерпретатор из `%USERPROFILE%\.dsh\dsh-runtimes\…`; если его
+нет — из `PATH`. На машинах с заглушкой Microsoft Store задайте
+`REDACTRAIL_PYTHON` на настоящий Python 3.12+.
 
 Админка открывается вручную: **http://127.0.0.1:8788/**.
 
@@ -197,6 +255,7 @@ python scripts/bench_detectors.py --corpus tests/corpus/pii_bench.jsonl --gate
 [docs/admin-ui.md](docs/admin-ui.md) · [docs/audit.md](docs/audit.md) ·
 [docs/benchmark.md](docs/benchmark.md) · [docs/rules.md](docs/rules.md) ·
 [docs/storage.md](docs/storage.md) · [docs/threat-model.md](docs/threat-model.md) ·
+[docs/dsh.md](docs/dsh.md) ·
 [docs/decisions/](docs/decisions/README.md) (ADR)
 
 ## Вклад
