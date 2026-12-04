@@ -10,7 +10,7 @@ A local privacy proxy between **DeepSeek Harness** and the provider. It masks
 personal data, bank details and secrets in outbound requests and blocks request
 shapes it cannot parse. Standard library only.
 
-> **Status: 0.1.54, beta.** Scope: DeepSeek Harness only, Windows-first.
+> **Status: 0.1.55, beta.** Scope: DeepSeek Harness only, Windows-first.
 > This is not a DLP product and not a compliance guarantee.
 
 ## Installation (Windows)

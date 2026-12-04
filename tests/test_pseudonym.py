@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from redactrail import pseudonym
 from tests import support
@@ -126,6 +127,29 @@ class KeyFileTests(unittest.TestCase):
                     keys = list(pool.map(lambda _: pseudonym.load_or_create_key(path), range(2)))
                 self.assertEqual(keys[0], keys[1])
                 self.assertEqual(path.read_bytes(), keys[0])
+
+    def test_key_ending_with_newline_is_not_truncated(self) -> None:
+        with support.scratch_dir() as tmp:
+            path = tmp / "newline" / "secret.key"
+            fixed = b"k" * 31 + b"\n"
+            with mock.patch.object(pseudonym.secrets, "token_bytes", lambda _size: fixed):
+                key = pseudonym.load_or_create_key(path)
+            self.assertEqual(key, fixed)
+            self.assertEqual(path.read_bytes(), fixed)
+            self.assertEqual(pseudonym._read_key(path), fixed)
+
+    def test_short_write_still_creates_full_key(self) -> None:
+        with support.scratch_dir() as tmp:
+            path = tmp / "short" / "secret.key"
+            real_write = pseudonym.os.write
+
+            def short_write(descriptor: int, data: object) -> int:
+                return real_write(descriptor, bytes(data)[:7])
+
+            with mock.patch.object(pseudonym.os, "write", short_write):
+                key = pseudonym.load_or_create_key(path)
+            self.assertEqual(len(key), pseudonym.KEY_BYTES)
+            self.assertEqual(path.read_bytes(), key)
 
     def test_short_key_rejected_by_constructor(self) -> None:
         with self.assertRaises(ValueError):

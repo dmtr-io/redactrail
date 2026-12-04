@@ -34,7 +34,7 @@
 | Синтаксис (как в CI) | `python -m compileall -q redactrail tests scripts` |
 | Импорт точек входа (как в CI) | `python -c "import redactrail, redactrail.app, redactrail.admin, redactrail.review, redactrail.verify"` |
 | Собрать релизный архив | `python scripts/build_release.py` |
-| Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.54.zip -NoPython -NoStart` |
+| Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.55.zip -NoPython -NoStart` |
 | Скан секретов локально | `gitleaks detect --source . --redact -v` (gitleaks 8.30.1) |
 | Статус и health прокси | `powershell -ExecutionPolicy Bypass -File .\menu.ps1 -Action status` |
 | Поднять автозапуск сейчас | `schtasks /run /tn redactrail` |
@@ -157,7 +157,7 @@ policy.example.json  публичный пример политики
 - для изменений установщика — прогон `install.ps1`/`uninstall.ps1` из архива;
 - CI зелёный, включая `Secret scan` и `Installer smoke test`.
 
-## Пуш и релиз (особенности, проверено на 0.1.54)
+## Пуш и релиз (особенности, проверено на 0.1.55)
 
 1. **Пуш требует полного доступа.** В песочнице credential helper Git падает
    (`couldn't create signal pipe, Win32 error 5` → `could not read Username`).
