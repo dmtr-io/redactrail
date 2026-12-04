@@ -30,7 +30,24 @@ jobs:
       - name: Import smoke test
         run: python -c "import redactrail, redactrail.app, redactrail.admin, redactrail.review, redactrail.audit_check, redactrail.verify, redactrail.rule_suggest"
       - name: Unit tests
-        run: python -m unittest discover -s tests -t . -v
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -t . -v 2>&1 | Tee-Object -FilePath tests.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $lines = @(Select-String -Path tests.log -Pattern '^(FAIL|ERROR): ' | ForEach-Object { $_.Line })
+            if ($lines.Count -gt 0) {
+              $index = 0
+              foreach ($line in $lines) {
+                if ($index -ge 5) { break }
+                Write-Output "::error::$line"
+                $index++
+              }
+            } else {
+              Get-Content tests.log -Tail 15 | ForEach-Object { Write-Output "::error::$_" }
+            }
+          }
+          exit $code
       - name: Detector benchmark gate
         run: python scripts/bench_detectors.py --corpus tests/corpus/pii_bench.jsonl --gate
 
