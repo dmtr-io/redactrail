@@ -172,5 +172,26 @@ class CodeContextTests(unittest.TestCase):
         self.assertNotIn("user", {f.klass for f in scan.detect(text, policy, code=True)})
 
 
+class CacheTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.policy = load_policy()
+        scan._CACHE.clear()
+        self.addCleanup(scan._CACHE.clear)
+
+    def test_cache_holds_history_larger_than_32_blocks(self) -> None:
+        # История DSH — сотни блоков; при кеше на 32 записи второй проход
+        # снова сканировал всё. Теперь блоки переживают запрос.
+        texts = [f"клиент {i} звонил на +7 999 123-45-{i:02d}" for i in range(120)]
+        for text in texts:
+            scan.detect(text, self.policy)
+        self.assertGreaterEqual(scan._CACHE_SIZE, 4096)
+        self.assertGreater(len(scan._CACHE), 32)
+        before = scan.cache_stats()["hits"]
+        for text in texts:
+            scan.detect(text, self.policy)
+        hits = scan.cache_stats()["hits"] - before
+        self.assertGreaterEqual(hits, 120, "повторные блоки должны попадать в кеш")
+
+
 if __name__ == "__main__":
     unittest.main()

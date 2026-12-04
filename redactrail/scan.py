@@ -34,9 +34,11 @@ REDACTED_CLASSES = frozenset({"private_key", "secret_token", "secret_assign"})
 
 #: Кеш находок: агент пересылает всю историю каждый раз, и повторно сканировать
 #: те же мегабайты незачем. Ключ — отпечаток политики + SHA-256 текста.
+#: История DSH — сотни блоков, поэтому 32 записи вызывали трэшинг: каждый
+#: запрос заново сканировал почти всю историю (12× дороже, чем при попадании).
 _CACHE: "OrderedDict[tuple[str, str], tuple[Finding, ...]]" = OrderedDict()
 _CACHE_LOCK = threading.Lock()
-_CACHE_SIZE = 32
+_CACHE_SIZE = 4096
 _CACHE_STATS = {"hits": 0, "misses": 0}
 
 #: Перекрытие кусков при разборе длинного текста, символы.
