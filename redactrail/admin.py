@@ -78,6 +78,11 @@ def write_json_atomic(path: Path, data: Any) -> None:
     atomic_write_json(path, data)
 
 
+def _requested(value, default: int) -> int:
+    """Явный 0 — это «без ограничения», а не «взять дефолт»."""
+    return int(default if value is None else value)
+
+
 class AdminState:
     """Файловое состояние админки: предложения, решения, кандидаты, журналы."""
 
@@ -588,8 +593,8 @@ class AdminState:
         self._log(
             "review_start",
             model=config["model"],
-            days=int(days or config["days"]),
-            limit=int(limit or config["limit"]),
+            days=_requested(days, config["days"]),
+            limit=_requested(limit, config["limit"]),
             no_llm=no_llm,
             resume=resume,
         )
@@ -614,9 +619,9 @@ class AdminState:
                 Path(config["sessions"]),
                 policy,
                 reviewer,
-                days=int(days or config["days"]),
-                limit=int(limit or config["limit"]),
-                per_session=int(per_session or config["per_session"]),
+                days=_requested(days, config["days"]),
+                limit=_requested(limit, config["limit"]),
+                per_session=_requested(per_session, config["per_session"]),
                 report_dir=self.audit_dir,
                 model=config["model"],
                 should_stop=self._review_cancel.is_set,

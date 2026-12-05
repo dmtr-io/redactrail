@@ -935,6 +935,13 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(response.status, 403)
 
 
+    def test_review_limit_zero_is_not_replaced_by_default(self) -> None:
+        from redactrail.admin import _requested
+
+        self.assertEqual(_requested(0, 50), 0)
+        self.assertEqual(_requested(None, 50), 50)
+        self.assertEqual(_requested(7, 50), 7)
+
     def test_request_stats_counts_skipped_user(self) -> None:
         with support.scratch_dir() as tmp:
             audit = tmp / "audit"
