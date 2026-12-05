@@ -3,6 +3,23 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [Unreleased]
+
+### Добавлено
+
+- админка: KPI «Пропущено в коде» и агрегат `skipped_user`/`skipped_requests`
+  в `/api/state` и `/api/dashboard`;
+- `limits.max_text_chars` — жёсткий fail-closed предел текста в запросе
+  (по умолчанию 2 000 000 символов), чтобы аномальный запрос не занимал CPU;
+- корпус `tests/corpus/code_context.jsonl` и тест регрессии код-контекста.
+
+### Изменено
+
+- `limits.request_chars` по умолчанию **1 500 000** (было 200 000) — под реальные
+  запросы DSH; `REDACTRAIL_ENFORCE_LIMITS=1` по-прежнему делает его жёстким;
+- кеш детекции не хранит тексты длиннее 200 тысяч символов и пачки более
+  2 000 находок — ограничивает память на гигантских `tool_result`.
+
 ## [0.1.55] — 2026-12-04
 
 ### Исправлено

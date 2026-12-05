@@ -190,11 +190,12 @@ class ProxyTestCase(unittest.TestCase):
             {"Content-Type": "application/json", "x-api-key": "test"},
         )
 
-    def limits_proxy(self, request_chars: int):
+    def limits_proxy(self, request_chars: int, max_text_chars: int | None = None):
         policy = json.loads(support.source_policy().read_text(encoding="utf-8"))
         policy["limits"]["chunk_chars"] = 1000
         policy["limits"]["request_chars"] = request_chars
-        path = self.tmp / f"limits-{request_chars}.json"
+        policy["limits"]["max_text_chars"] = max_text_chars or 2_000_000
+        path = self.tmp / f"limits-{request_chars}-{max_text_chars}.json"
         path.write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
         server = start_proxy(
             f"http://127.0.0.1:{self.upstream.server_address[1]}",
@@ -913,6 +914,14 @@ class LimitsTests(ProxyTestCase):
             )
         self.assertEqual(response.status, 400)
         self.assertIn("предел", response.read().decode("utf-8"))
+
+    def test_hard_limit_blocks_without_flag(self) -> None:
+        server = self.limits_proxy(1000, max_text_chars=1500)
+        response = self.post_to(
+            server, base_payload(messages=[{"role": "user", "content": "x" * 2000}])
+        )
+        self.assertEqual(response.status, 400)
+        self.assertIn("жёсткий предел", response.read().decode("utf-8"))
 
 
 class ReadBodyTests(ProxyTestCase):

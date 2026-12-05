@@ -14,7 +14,7 @@ from redactrail import admin as admin_module
 from redactrail.policy import load_policy
 from datetime import date
 
-from redactrail.admin import build_server
+from redactrail.admin import AdminState, build_server
 from tests import support
 
 #: Фикстуры привязаны к сегодняшней дате: журналы читаются по date.today().
@@ -933,6 +933,21 @@ class AdminTests(unittest.TestCase):
             body=self.help_body({"class": "phone", "hash": "a" * 16, "length": 11}),
         )
         self.assertEqual(response.status, 403)
+
+
+    def test_request_stats_counts_skipped_user(self) -> None:
+        with support.scratch_dir() as tmp:
+            audit = tmp / "audit"
+            audit.mkdir()
+            (audit / f"{TODAY}.jsonl").write_text(
+                json.dumps({"masked": {"user": 2}, "skipped_user": 3}) + "\n"
+                + json.dumps({"masked": {}}) + "\n",
+                encoding="utf-8",
+            )
+            state = AdminState(tmp)
+            stats = state.request_stats()
+            self.assertEqual(stats["skipped_user"], 3)
+            self.assertEqual(stats["skipped_requests"], 1)
 
 
 class AdminUrlTests(unittest.TestCase):

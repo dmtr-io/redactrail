@@ -211,6 +211,8 @@ class AdminState:
         blocked: dict[str, int] = {}
         requests = 0
         fresh = 0
+        skipped_user = 0
+        skipped_requests = 0
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -223,6 +225,10 @@ class AdminState:
             requests += 1
             if "new" in record:
                 fresh += 1
+            skipped = int(record.get("skipped_user") or 0)
+            if skipped:
+                skipped_user += skipped
+                skipped_requests += 1
             for klass, count in (record.get("masked") or {}).items():
                 masked[klass] = masked.get(klass, 0) + int(count)
             for klass, values in (record.get("new") or {}).items():
@@ -242,6 +248,8 @@ class AdminState:
             # за такой день неполные, и сводка обязана это сказать.
             "unique_partial": 0 < fresh < requests,
             "blocked": dict(sorted(blocked.items(), key=lambda kv: -kv[1])),
+            "skipped_user": skipped_user,
+            "skipped_requests": skipped_requests,
         }
 
     def cache_stats(self) -> dict | None:

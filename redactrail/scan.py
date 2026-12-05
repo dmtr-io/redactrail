@@ -39,6 +39,10 @@ REDACTED_CLASSES = frozenset({"private_key", "secret_token", "secret_assign"})
 _CACHE: "OrderedDict[tuple[str, str], tuple[Finding, ...]]" = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CACHE_SIZE = 4096
+#: Огромные тексты и пачки находок не кешируем: иначе 4096 записей могут
+#: занять сотни мегабайт. Такие блоки встречаются редко и сканируются заново.
+_CACHE_TEXT_LIMIT = 200_000
+_CACHE_FINDINGS_LIMIT = 2_000
 _CACHE_STATS = {"hits": 0, "misses": 0}
 
 #: Перекрытие кусков при разборе длинного текста, символы.
@@ -79,23 +83,27 @@ def detect(
     """
     if not text:
         return []
+    cacheable = len(text) <= _CACHE_TEXT_LIMIT
     key = (policy.fingerprint, hashlib.sha256(text.encode("utf-8")).hexdigest(), code)
+    if cacheable:
+        with _CACHE_LOCK:
+            cached = _CACHE.get(key)
+            if cached is not None:
+                _CACHE_STATS["hits"] += 1
+                _CACHE.move_to_end(key)
+                return list(cached)
     with _CACHE_LOCK:
-        cached = _CACHE.get(key)
-        if cached is not None:
-            _CACHE_STATS["hits"] += 1
-            _CACHE.move_to_end(key)
-            return list(cached)
         _CACHE_STATS["misses"] += 1
     normalized, mapping = normalize_with_map(text)
     findings = _detect_raw(normalized, policy, code, stats)
     if mapping is not None:
         findings = _map_back(findings, mapping, text)
-    with _CACHE_LOCK:
-        _CACHE[key] = tuple(findings)
-        _CACHE.move_to_end(key)
-        while len(_CACHE) > _CACHE_SIZE:
-            _CACHE.popitem(last=False)
+    if cacheable and len(findings) <= _CACHE_FINDINGS_LIMIT:
+        with _CACHE_LOCK:
+            _CACHE[key] = tuple(findings)
+            _CACHE.move_to_end(key)
+            while len(_CACHE) > _CACHE_SIZE:
+                _CACHE.popitem(last=False)
     return findings
 
 
