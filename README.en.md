@@ -10,7 +10,7 @@ A local privacy proxy between **DeepSeek Harness** and the provider. It masks
 personal data, bank details and secrets in outbound requests and blocks request
 shapes it cannot parse. Standard library only.
 
-> **Status: 0.1.55, beta.** Scope: DeepSeek Harness only, Windows-first.
+> **Status: 0.1.56, beta.** Scope: DeepSeek Harness only, Windows-first.
 > This is not a DLP product and not a compliance guarantee.
 
 ## Installation (Windows)
@@ -201,6 +201,8 @@ Method and limitations: [docs/benchmark.md](docs/benchmark.md) (Russian).
   dotted identifiers outside strings and `pkg.Name` selectors are not masked as
   logins; logins in prose, comments, paths and next to `login/user/email/...` are
   masked. Skipped identifiers are counted in `audit/*.jsonl` as `skipped_user`.
+- In code, NER looks for names only in comments; names inside code string literals
+  may be missed — regex rules and secrets still apply there.
 
 ## Security
 

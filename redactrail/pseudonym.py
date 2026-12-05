@@ -1,6 +1,6 @@
 """Псевдонимы на HMAC: одно значение — один токен, обратного словаря нет.
 
-Идея: `[[PERSON_1A2B3C4D5E]]` — это первые 10 hex-символов от
+Идея: `[[P_1A2B3C4D5E]]` — это первые 10 hex-символов от
 `HMAC-SHA256(ключ, класс + "\0" + нормализованное значение)`. Свойства, которые
 нам нужны:
 
@@ -30,27 +30,27 @@ from typing import Iterable, Mapping
 
 #: Короткие читаемые префиксы. Модель видит только их, остальное — хеш.
 PREFIXES: dict[str, str] = {
-    "person": "PERSON",
-    "org": "ORG",
-    "address": "ADDRESS",
-    "phone": "PHONE",
-    "email": "EMAIL",
-    "snils": "SNILS",
-    "inn": "INN",
-    "ogrn": "OGRN",
-    "kpp": "KPP",
-    "bik": "BIK",
-    "account": "ACCOUNT",
-    "card": "CARD",
-    "passport": "PASSPORT",
-    "dob": "DOB",
-    "user": "USER",
-    "login": "USER",
+    "person": "P",
+    "org": "O",
+    "address": "A",
+    "phone": "T",
+    "email": "E",
+    "snils": "S",
+    "inn": "I",
+    "ogrn": "G",
+    "kpp": "K",
+    "bik": "B",
+    "account": "C",
+    "card": "D",
+    "passport": "PP",
+    "dob": "R",
+    "user": "U",
+    "login": "U",
     "private_key": "KEY",
-    "secret_token": "TOKEN",
-    "secret_assign": "SECRET",
-    "blob": "BLOB",
-    "marker": "MARKER",
+    "secret_token": "TK",
+    "secret_assign": "SA",
+    "blob": "L",
+    "marker": "M",
 }
 
 #: Классы, у которых значение сравнивается по цифрам: «+7 999 123-45-67»

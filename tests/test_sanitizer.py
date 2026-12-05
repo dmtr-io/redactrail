@@ -33,7 +33,7 @@ def make_sanitizer(mode: str = "strict", on_block=None) -> Sanitizer:
     assert _SCRATCH_PATH is not None
     pseudonymizer = Pseudonymizer.from_key_file(_SCRATCH_PATH / "secret.key")
     base = load_policy()
-    # [[PERSON_4939D9FFD4]] настройки: живой policy.json меняется из админки, тесты — нет.
+    # [[P_4939D9FFD4]] настройки: живой policy.json меняется из админки, тесты — нет.
     actions = {**base.actions, "image": "block", "document": "block"}
     policy = replace(base, actions=actions).with_mode(mode)
     return Sanitizer(policy, pseudonymizer, on_block=on_block)
@@ -54,7 +54,7 @@ class SystemTests(unittest.TestCase):
         instance = make_sanitizer()
         result = instance.sanitize(payload(system="Клиент Иванов Иван Иванович"))
         self.assertNotIn("Иванов", result.payload["system"])
-        self.assertIn("[[PERSON_", result.payload["system"])
+        self.assertIn("[[P_", result.payload["system"])
 
     def test_list_of_text_blocks(self) -> None:
         instance = make_sanitizer()
@@ -63,7 +63,7 @@ class SystemTests(unittest.TestCase):
         )
         block = result.payload["system"][0]
         self.assertEqual(block["type"], "text")
-        self.assertIn("[[EMAIL_", block["text"])
+        self.assertIn("[[E_", block["text"])
 
     def test_tool_use_in_system_is_blocked(self) -> None:
         instance = make_sanitizer()
@@ -78,7 +78,7 @@ class MessageTests(unittest.TestCase):
         result = instance.sanitize(
             payload(messages=[{"role": "user", "content": "звоните +7 999 123-45-67"}])
         )
-        self.assertIn("[[PHONE_", result.payload["messages"][0]["content"])
+        self.assertIn("[[T_", result.payload["messages"][0]["content"])
 
     def test_blocks_and_cache_control(self) -> None:
         instance = make_sanitizer()
@@ -96,7 +96,7 @@ class MessageTests(unittest.TestCase):
         )
         block = result.payload["messages"][0]["content"][0]
         self.assertEqual(block["cache_control"], {"type": "ephemeral"})
-        self.assertIn("[[PERSON_", block["text"])
+        self.assertIn("[[P_", block["text"])
 
     def test_system_role_allowed(self) -> None:
         # DSH кладёт служебные сообщения прямо в messages с ролью system.
@@ -134,7 +134,7 @@ class ThinkingTests(unittest.TestCase):
         block = {"type": "thinking", "thinking": "клиент Иванов Иван Иванович", "signature": "abc"}
         result = instance.sanitize(payload(messages=[{"role": "assistant", "content": [block]}]))
         masked = result.payload["messages"][0]["content"][0]
-        self.assertIn("[[PERSON_", masked["thinking"])
+        self.assertIn("[[P_", masked["thinking"])
         self.assertNotIn("Иванов", masked["thinking"])
         self.assertEqual(masked["signature"], "abc")
 
@@ -265,7 +265,7 @@ class ToolTests(unittest.TestCase):
         )
         tool = result.payload["tools"][0]
         self.assertEqual(tool["name"], "read_file")
-        self.assertIn("[[PERSON_", tool["description"])
+        self.assertIn("[[P_", tool["description"])
         schema = tool["input_schema"]
         self.assertEqual(schema["properties"]["limit"], {"type": "integer", "minimum": 1, "maximum": 4096})
         self.assertEqual(schema["required"], ["path"])
@@ -292,8 +292,8 @@ class ToolTests(unittest.TestCase):
         block = result.payload["messages"][0]["content"][0]
         self.assertEqual(block["id"], "toolu_1")
         self.assertEqual(block["name"], "read_file")
-        self.assertIn("[[USER_", block["input"]["path"])
-        self.assertIn("[[PERSON_", block["input"]["note"])
+        self.assertIn("[[U_", block["input"]["path"])
+        self.assertIn("[[P_", block["input"]["note"])
 
     def test_tool_use_numbers_typed(self) -> None:
         instance = make_sanitizer()
@@ -316,7 +316,7 @@ class ToolTests(unittest.TestCase):
         )
         data = result.payload["messages"][0]["content"][0]["input"]
         self.assertIsInstance(data["phone"], str)
-        self.assertIn("[[PHONE_", data["phone"])
+        self.assertIn("[[T_", data["phone"])
         self.assertEqual(result.table[data["phone"]], 79991234567)
         self.assertEqual(data["order"], 42)
         self.assertIs(data["ok"], True)
@@ -334,7 +334,7 @@ class ToolTests(unittest.TestCase):
                                 "tool_use_id": "toolu_1",
                                 "content": [
                                     {"type": "text", "text": "найдено: ivanov@example.ru"},
-                                    {"type": "text", "text": "и Иванов И. И."},
+                                    {"type": "text", "text": "// и Иванов И. И."},
                                 ],
                             }
                         ],
@@ -343,8 +343,8 @@ class ToolTests(unittest.TestCase):
             )
         )
         content = result.payload["messages"][0]["content"][0]["content"]
-        self.assertIn("[[EMAIL_", content[0]["text"])
-        self.assertIn("[[PERSON_", content[1]["text"])
+        self.assertIn("[[E_", content[0]["text"])
+        self.assertIn("[[P_", content[1]["text"])
 
 
 class BlockingTests(unittest.TestCase):
@@ -376,11 +376,11 @@ class BlockingTests(unittest.TestCase):
     def test_audit_still_masks_marker(self) -> None:
         instance = make_sanitizer(mode="audit")
         result = instance.sanitize(payload(messages=[{"role": "user", "content": "пометка ДСП"}]))
-        self.assertIn("[[MARKER_", result.payload["messages"][0]["content"])
+        self.assertIn("[[M_", result.payload["messages"][0]["content"])
     def test_audit_still_masks_pii(self) -> None:
         instance = make_sanitizer(mode="audit")
         result = instance.sanitize(payload(messages=[{"role": "user", "content": "Иванов Иван"}]))
-        self.assertIn("[[PERSON_", result.payload["messages"][0]["content"])
+        self.assertIn("[[P_", result.payload["messages"][0]["content"])
 
     def test_off_returns_payload_unchanged(self) -> None:
         instance = make_sanitizer(mode="off")
@@ -502,7 +502,7 @@ class RestoreTableTests(unittest.TestCase):
         result = instance.sanitize(payload(messages=[{"role": "user", "content": secret}]))
         text = result.payload["messages"][0]["content"]
         token = self.TOKEN.search(text).group(0)
-        self.assertTrue(token.startswith("[[SECRET_"))
+        self.assertTrue(token.startswith("[[SA_"))
         self.assertEqual(result.table, {})
         self.assertNotIn("sk-live", text)
 
@@ -518,14 +518,14 @@ class RestoreTableTests(unittest.TestCase):
         )
 
     def test_secret_token_ignored_even_in_foreign_table(self) -> None:
-        table = {"[[TOKEN_ABC1234567]]": "sk-live-secret-value"}
+        table = {"[[TK_ABC1234567]]": "sk-live-secret-value"}
         self.assertEqual(
-            sanitizer_module.restore_tokens("x [[TOKEN_ABC1234567]] y", table),
-            "x [[TOKEN_ABC1234567]] y",
+            sanitizer_module.restore_tokens("x [[TK_ABC1234567]] y", table),
+            "x [[TK_ABC1234567]] y",
         )
         self.assertEqual(
-            sanitizer_module.restore_json({"k": "[[TOKEN_ABC1234567]]"}, table),
-            {"k": "[[TOKEN_ABC1234567]]"},
+            sanitizer_module.restore_json({"k": "[[TK_ABC1234567]]"}, table),
+            {"k": "[[TK_ABC1234567]]"},
         )
 
     def test_email_is_restored(self) -> None:
@@ -534,7 +534,7 @@ class RestoreTableTests(unittest.TestCase):
         result = instance.sanitize(payload(messages=[{"role": "user", "content": "Пишите на " + email}]))
         text = result.payload["messages"][0]["content"]
         token = self.TOKEN.search(text).group(0)
-        self.assertTrue(token.startswith("[[EMAIL_"))
+        self.assertTrue(token.startswith("[[E_"))
         self.assertEqual(sanitizer_module.restore_tokens(token, result.table), email)
 
 
@@ -562,14 +562,14 @@ class RestoreTableTests(unittest.TestCase):
         code = "package main\n\nfunc f() {\n    y := ledger.Current\n}\n"
         result = instance.sanitize(payload(messages=[{"role": "user", "content": code}]))
         text = result.payload["messages"][0]["content"]
-        self.assertNotIn("[[USER_", text)
+        self.assertNotIn("[[U_", text)
 
     def test_login_in_code_string_is_masked(self) -> None:
         instance = make_sanitizer()
         code = 'package main\n\nfunc login() string { return "Ivan.Petrov" }\n'
         result = instance.sanitize(payload(messages=[{"role": "user", "content": code}]))
         text = result.payload["messages"][0]["content"]
-        self.assertIn("[[USER_", text)
+        self.assertIn("[[U_", text)
 
 
     def test_source_tool_use_is_code(self) -> None:
@@ -595,7 +595,7 @@ class RestoreTableTests(unittest.TestCase):
             )
         )
         block = result.payload["messages"][0]["content"][0]
-        self.assertNotIn("[[USER_", block["input"]["content"])
+        self.assertNotIn("[[U_", block["input"]["content"])
 
     def test_markdown_tool_use_is_masked(self) -> None:
         instance = make_sanitizer()
@@ -617,7 +617,7 @@ class RestoreTableTests(unittest.TestCase):
             )
         )
         block = result.payload["messages"][0]["content"][0]
-        self.assertIn("[[USER_", block["input"]["content"])
+        self.assertIn("[[U_", block["input"]["content"])
 
 
     def test_tool_result_is_code(self) -> None:
@@ -639,7 +639,7 @@ class RestoreTableTests(unittest.TestCase):
             )
         )
         block = result.payload["messages"][0]["content"][0]
-        self.assertNotIn("[[USER_", block["content"][0]["text"])
+        self.assertNotIn("[[U_", block["content"][0]["text"])
 
     def test_tool_result_login_string_masked(self) -> None:
         login = "alice" + "." + "ivanov"
@@ -663,7 +663,7 @@ class RestoreTableTests(unittest.TestCase):
             )
         )
         block = result.payload["messages"][0]["content"][0]
-        self.assertIn("[[USER_", block["content"][0]["text"])
+        self.assertIn("[[U_", block["content"][0]["text"])
 
     def test_tool_result_identifier_without_context_is_skipped(self) -> None:
         instance = make_sanitizer()
@@ -687,6 +687,12 @@ class RestoreTableTests(unittest.TestCase):
         block = result.payload["messages"][0]["content"][0]
         self.assertEqual(block["content"][0]["text"], text)
         self.assertGreaterEqual(result.skipped_user, 1)
+        self.assertEqual(len(result.skipped_samples), 1)
+        sample = result.skipped_samples[0]
+        self.assertEqual(sample["where"], "messages[0][0][0]")
+        self.assertEqual(sample["length"], len(text) - len('var x = ""'))
+        self.assertRegex(sample["hash"], r"^[0-9a-f]{16}$")
+        self.assertNotIn(text.split('"')[1], sample.values())
 
     def test_deep_nesting_blocked(self) -> None:
         instance = make_sanitizer()

@@ -181,7 +181,7 @@ class RunReviewTests(unittest.TestCase):
 
     def test_report_has_hashes_not_values(self) -> None:
         policy = load_policy()
-        # [[PERSON_DD7A1F23F4]] цитата, которой правила не знают: она остаётся в тексте
+        # [[P_DD7A1F23F4]] цитата, которой правила не знают: она остаётся в тексте
         # после маскировки и именно её модель должна найти.
         quote = "Сириус-7"
         seen: list[str] = []

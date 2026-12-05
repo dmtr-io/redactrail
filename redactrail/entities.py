@@ -173,7 +173,8 @@ def _address_clean(value: str) -> str:
     return value.strip().rstrip(".,;:")
 
 _USER_PATH = _pattern(
-    r"(?i)(?:[A-Z]:[\\/]{1,2}(?:Users|Пользователи)[\\/]{1,2}|/home/|/Users/)"
+    r"(?i)(?:[A-Z]:[\\/]{1,2}(?:Users|Пользователи|Profiles|Documents and Settings)[\\/]{1,2}"
+    r"|/(?:home|Users|mnt|var|opt|srv|root)/)"
     r"([^\\/\s\"'<>|]+)"
 )
 
@@ -273,7 +274,7 @@ RULES: tuple[Rule, ...] = (
     Rule("secret_assign", _SECRET_ASSIGN_TOKEN, precheck=("key", "token", "secret")),
     Rule("secret_assign", _SECRET_ASSIGN_PASSWORD, precheck=("password", "passwd", "pwd", "пароль")),
     Rule("blob", _BLOB),
-    Rule("user", _USER_PATH, group=1, span="group", precheck=("users", "/home/", "пользователи")),
+    Rule("user", _USER_PATH, group=1, span="group", precheck=("users", "/home/", "пользователи", "profiles", "/mnt/", "/var/", "/opt/", "/srv/", "/root/", "documents and settings")),
     Rule("user", _LOGIN, _login_ok, group=1, span="group", precheck=(".",)),
     Rule("phone", _PHONE, _phone_ok, precheck=("+7", "8")),
     Rule("email", _EMAIL, precheck=("@",)),
@@ -350,8 +351,22 @@ def _go_selector(value: str) -> bool:
 
 def _path_login(text: str, position: int) -> bool:
     """Логин из пути (`C:\\Users\\...`, `/home/...`) — его маскирует _USER_PATH."""
-    prefix = text[max(0, position - 80) : position].casefold().replace("\\", "/")
-    return "/users/" in prefix or "/home/" in prefix or "/пользователи/" in prefix
+    prefix = text[max(0, position - 120) : position].casefold().replace("\\", "/")
+    return any(
+        marker in prefix
+        for marker in (
+            '/users/',
+            '/home/',
+            '/profiles/',
+            '/documents and settings/',
+            '/пользователи/',
+            '/mnt/',
+            '/var/',
+            '/opt/',
+            '/srv/',
+            '/root/',
+        )
+    )
 
 
 def _in_comment(text: str, position: int) -> bool:
@@ -385,6 +400,48 @@ def _credential_context(text: str, start: int, end: int) -> bool:
     before = text[line_start:start]
     after = text[end:line_end]
     return bool(_CREDENTIAL.search(before + " " + after))
+
+
+def comment_ranges(text: str) -> list[tuple[int, int]]:
+    """Диапазоны комментариев кода: NER в коде имеет смысл только там.
+
+    Строки пропускаются, чтобы `//` в URL не считался комментарием. Разбор
+    намеренно простой: `//`, `#`, `--` до конца строки и `/* … */`.
+    """
+    ranges: list[tuple[int, int]] = []
+    index = 0
+    length = len(text)
+    quote: str | None = None
+    escape = False
+    while index < length:
+        char = text[index]
+        if quote is not None:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in ('"', "'", "`"):
+            quote = char
+            index += 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            end = length if end < 0 else end + 2
+            ranges.append((index, end))
+            index = end
+            continue
+        if text.startswith("//", index) or char == "#" or text.startswith("--", index):
+            end = text.find("\n", index)
+            end = length if end < 0 else end
+            ranges.append((index, end))
+            index = end
+            continue
+        index += 1
+    return ranges
 
 
 def _inside_string(text: str, position: int) -> bool:
@@ -444,6 +501,7 @@ def find_entities(
     lowered: str | None = None,
     code: bool = False,
     stats: dict[str, int] | None = None,
+    skips: list[str] | None = None,
 ) -> list[Finding]:
     """Прогнать все правила по тексту и вернуть находки без разрешения пересечений.
 
@@ -479,6 +537,8 @@ def find_entities(
                 elif "." in value:
                     if stats is not None:
                         stats["user_skipped"] = stats.get("user_skipped", 0) + 1
+                    if skips is not None:
+                        skips.append(value)
                     continue
             if rule.clean is not None:
                 cleaned = rule.clean(value)

@@ -36,7 +36,7 @@ REDACTED_CLASSES = frozenset({"private_key", "secret_token", "secret_assign"})
 #: те же мегабайты незачем. Ключ — отпечаток политики + SHA-256 текста.
 #: История DSH — сотни блоков, поэтому 32 записи вызывали трэшинг: каждый
 #: запрос заново сканировал почти всю историю (12× дороже, чем при попадании).
-_CACHE: "OrderedDict[tuple[str, str], tuple[Finding, ...]]" = OrderedDict()
+_CACHE: "OrderedDict[tuple[str, str], tuple[tuple[Finding, ...], tuple[str, ...]]]" = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CACHE_SIZE = 4096
 #: Огромные тексты и пачки находок не кешируем: иначе 4096 записей могут
@@ -75,6 +75,7 @@ def detect(
     policy: Policy,
     code: bool = False,
     stats: dict[str, int] | None = None,
+    skips: list[str] | None = None,
 ) -> list[Finding]:
     """Все находки в тексте с разрешёнными пересечениями и применённым allow-списком.
 
@@ -91,16 +92,18 @@ def detect(
             if cached is not None:
                 _CACHE_STATS["hits"] += 1
                 _CACHE.move_to_end(key)
-                return list(cached)
+                if skips is not None:
+                    skips.extend(cached[1])
+                return list(cached[0])
     with _CACHE_LOCK:
         _CACHE_STATS["misses"] += 1
     normalized, mapping = normalize_with_map(text)
-    findings = _detect_raw(normalized, policy, code, stats)
+    findings = _detect_raw(normalized, policy, code, stats, skips)
     if mapping is not None:
         findings = _map_back(findings, mapping, text)
     if cacheable and len(findings) <= _CACHE_FINDINGS_LIMIT:
         with _CACHE_LOCK:
-            _CACHE[key] = tuple(findings)
+            _CACHE[key] = (tuple(findings), tuple((skips or [])[:50]))
             _CACHE.move_to_end(key)
             while len(_CACHE) > _CACHE_SIZE:
                 _CACHE.popitem(last=False)
@@ -169,17 +172,31 @@ def _detect_raw(
     policy: Policy,
     code: bool = False,
     stats: dict[str, int] | None = None,
+    skips: list[str] | None = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     for start, end in _chunks(text, policy.limits.chunk_chars, CHUNK_OVERLAP):
         piece = text[start:end]
         lowered = piece.casefold()
         local: list[Finding] = []
-        local.extend(entities.find_entities(piece, lowered=lowered, code=code, stats=stats))
+        local.extend(entities.find_entities(piece, lowered=lowered, code=code, stats=stats, skips=skips))
         prefilter = policy.marker_prefilter
         if prefilter is not None and prefilter.search(lowered):
             local.extend(entities.marker_findings(piece, policy.marker_patterns))
-        local.extend(ner.find_ner(piece))
+        if code:
+            # 3C: в коде NER ищем только в комментариях, а не во всём файле.
+            for comment_start, comment_end in entities.comment_ranges(piece):
+                for finding in ner.find_ner(piece[comment_start:comment_end]):
+                    local.append(
+                        Finding(
+                            finding.start + comment_start,
+                            finding.end + comment_start,
+                            finding.klass,
+                            finding.value,
+                        )
+                    )
+        else:
+            local.extend(ner.find_ner(piece))
         for rule in policy.extra_rules:
             for match in rule.pattern.finditer(piece):
                 if match.end() > match.start():

@@ -15,7 +15,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File install.ps1 -SourcePath .\dist\redactrail-0.1.55.zip -NoStart
+powershell -ExecutionPolicy Bypass -File install.ps1 -SourcePath .\dist\redactrail-0.1.56.zip -NoStart
 #>
 [CmdletBinding()]
 param(

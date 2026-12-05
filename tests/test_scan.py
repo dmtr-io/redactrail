@@ -35,6 +35,18 @@ class DetectTests(unittest.TestCase):
         audit = scan.detect(text, self.policy.with_mode("audit"))
         self.assertEqual([(f.start, f.end, f.klass) for f in strict], [(f.start, f.end, f.klass) for f in audit])
 
+    def test_ner_runs_on_code_comments_only(self) -> None:
+        policy = load_policy()
+        text = (
+            "package main\n"
+            "// клиент Иванов Иван Иванович\n"
+            'var x = "Иванов Иван Иванович"'
+        )
+        persons = [f for f in scan.detect(text, policy, code=True) if f.klass == "person"]
+        self.assertEqual(len(persons), 1)
+        self.assertLess(text.find("//"), persons[0].start)
+        self.assertLess(persons[0].start, text.find("var x"))
+
     def test_finding_offsets_match_text(self) -> None:
         text = "Пишите Иванову И.И. на ivanov@example.ru"
         for finding in scan.detect(text, self.policy):
@@ -69,8 +81,8 @@ class AllowTests(unittest.TestCase):
         masked, table = scan.mask_text(text, self.policy, self.pseudonymizer)
         self.assertNotIn("Иванову", masked)
         self.assertNotIn("999", masked)
-        self.assertIn("[[PERSON_", masked)
-        self.assertIn("[[PHONE_", masked)
+        self.assertIn("[[P_", masked)
+        self.assertIn("[[T_", masked)
         self.assertEqual(len(table), 2)
         restored = masked
         for token, value in table.items():
@@ -146,6 +158,16 @@ class CacheTests(unittest.TestCase):
         hits = scan.cache_stats()["hits"] - before
         self.assertGreaterEqual(hits, 120, "повторные блоки должны попадать в кеш")
 
+    def test_skips_reports_code_identifiers(self) -> None:
+        policy = load_policy()
+        login = "alice" + "." + "ivanov"
+        skips: list[str] = []
+        scan.detect(f'package main\nvar x = "{login}"', policy, code=True, skips=skips)
+        self.assertEqual(skips, [login])
+        skips.clear()
+        scan.detect(f'package main\nvar x = "{login}"', policy, code=True, skips=skips)
+        self.assertEqual(skips, [login], "кеш тоже должен отдавать пропуски")
+
     def test_huge_text_is_not_cached(self) -> None:
         policy = load_policy()
         scan.detect("x" * (scan._CACHE_TEXT_LIMIT + 1), policy)
@@ -159,7 +181,7 @@ class RedactionTests(unittest.TestCase):
         masked, table = scan.mask_text(secret, policy, pseudonymizer)
         self.assertNotIn("sk-live", masked)
         self.assertTrue(masked.startswith("[["))
-        self.assertIn("SECRET", masked)
+        self.assertIn("SA", masked)
         self.assertEqual(table, {})  # значение не должно попасть в таблицу разворота
 
     def test_person_is_restored(self) -> None:

@@ -52,6 +52,7 @@ from .sanitizer import (
     suspicious_login_tokens,
     unresolved_in_paths,
     unresolved_in_source_content,
+    unresolved_in_tool_use_input,
     unresolved_tokens,
 )
 from .runtime import enable_utf8_output
@@ -274,9 +275,7 @@ class SseRestorer:
                 parsed = json.loads(restored) if restored else {}
             except json.JSONDecodeError:
                 parsed = {}
-            if unresolved_in_paths(parsed) or (
-                self.block_unresolved and unresolved_in_source_content(parsed)
-            ):
+            if unresolved_in_tool_use_input({"type": "tool_use", "input": parsed}):
                 self.failed = True
                 return [self._error_frame()]
 
@@ -540,6 +539,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             len(body),
             tokens=result.tokens,
             skipped_user=result.skipped_user,
+            skipped_samples=result.skipped_samples,
         )
         self.server.dump_cache_stats()
         self._forward(result.payload, result.table, stream)
@@ -762,11 +762,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     "модель перепутала идентификатор: токен логина вне строки в файле-исходнике — повторите запрос",
                 )
                 return
-        if self.server.policy.restore.tool_use and has_unresolved_tool_use(restored):
+        if self.server.policy.restore.tool_use and unresolved_in_tool_use_input(restored):
             self._send_blocked(
                 502,
                 "restore",
-                "ответ содержит неразвёрнутый токен в пути tool_use — повторите запрос",
+                "ответ содержит неразвёрнутый токен в tool_use — повторите запрос",
             )
             return
         if strict and unresolved_in_source_content(restored):

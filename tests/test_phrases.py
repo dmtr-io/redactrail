@@ -90,7 +90,7 @@ class PhrasesTests(unittest.TestCase):
             pseudonymizer = Pseudonymizer.from_key_file(tmp / "secret.key")
             text = "Клиент иванов петр сергеевич, второй петров иван сергеевич."
             masked, table = scan.mask_text(text, policy, pseudonymizer)
-            persons = [token for token in table if token.startswith("[[PERSON_")]
+            persons = [token for token in table if token.startswith("[[P_")]
             self.assertEqual(len(persons), 2)
             self.assertEqual(len(set(persons)), 2)
             self.assertNotIn("иванов", masked.lower())

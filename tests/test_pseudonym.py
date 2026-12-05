@@ -47,7 +47,7 @@ class TokenTests(unittest.TestCase):
         import re
 
         token = self.pseudonymizer.token("person", "Иванов Иван")
-        self.assertRegex(token, r"^\[\[PERSON_[0-9A-F]{10}\]\]$")
+        self.assertRegex(token, r"^\[\[P_[0-9A-F]{10}\]\]$")
         self.assertIsNone(re.search("Иванов", token))
 
     def test_normalization_of_names(self) -> None:
@@ -79,11 +79,11 @@ class TokenTests(unittest.TestCase):
 
 class ExpandTests(unittest.TestCase):
     def test_expand_known_and_keep_unknown(self) -> None:
-        table = {"[[PERSON_AAAAAAAAAA]]": "Иванов Иван"}
-        text = '{"path": "[[PERSON_AAAAAAAAAA]]/file.txt", "note": "[[ORG_BBBBBBBBBB]]"}'
+        table = {"[[P_AAAAAAAAAA]]": "Иванов Иван"}
+        text = '{"path": "[[P_AAAAAAAAAA]]/file.txt", "note": "[[O_BBBBBBBBBB]]"}'
         expanded = pseudonym.expand_tokens(text, table)
         self.assertIn("Иванов Иван", expanded)
-        self.assertIn("[[ORG_BBBBBBBBBB]]", expanded)
+        self.assertIn("[[O_BBBBBBBBBB]]", expanded)
 
 
 class KeyFileTests(unittest.TestCase):

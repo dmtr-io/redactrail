@@ -31,15 +31,15 @@ _BODIES: list[str] = []
 
 #: Соответствие класса детектора префиксу псевдонима.
 PREFIX = {
-    "person": "PERSON",
-    "phone": "PHONE",
-    "email": "EMAIL",
-    "inn": "INN",
-    "snils": "SNILS",
-    "card": "CARD",
-    "secret_assign": "SECRET_ASSIGN",
+    "person": "P",
+    "phone": "T",
+    "email": "E",
+    "inn": "I",
+    "snils": "S",
+    "card": "D",
+    "secret_assign": "SA",
     "secret_token": "SECRET_TOKEN",
-    "marker": "MARKER",
+    "marker": "M",
 }
 
 
@@ -173,7 +173,7 @@ def run(
             body = _BODIES[-1] if _BODIES else ""
             leaked = case.planted in body
             if case.klass.startswith("secret"):
-                token_seen = "[[SECRET" in body
+                token_seen = "[[SA" in body
             else:
                 token_seen = "[[" + PREFIX.get(case.klass, case.klass.upper()) + "_" in body
             rows.append(Row(case.name, case.klass, leaked, token_seen))
