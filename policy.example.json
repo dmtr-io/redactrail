@@ -126,7 +126,8 @@
   ],
   "limits": {
     "chunk_chars": 12000,
-    "request_chars": 200000,
+    "request_chars": 1500000,
+    "max_text_chars": 2000000,
     "budget_ms": 150,
     "retention_days": 30
   },

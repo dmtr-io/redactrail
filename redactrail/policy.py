@@ -82,13 +82,15 @@ class Limits:
     """Бюджеты из разделов 7 и 4 плана.
 
     ``chunk_chars`` — размер куска текста при разборе длинных блоков,
-    ``request_chars`` — предел суммарной длины текста в одном запросе,
+    ``request_chars`` — мягкий предел суммарной длины текста в одном запросе,
+    ``max_text_chars`` — жёсткий предел (fail-closed), защищает CPU и память,
     ``budget_ms`` — сколько миллисекунд отводится детекторам на 100 КБ.
     """
 
     chunk_chars: int = 12_000
-    request_chars: int = 200_000
-    budget_ms: int = 100
+    request_chars: int = 1_500_000
+    max_text_chars: int = 2_000_000
+    budget_ms: int = 150
     #: Сколько дней хранить журналы. Удаление целого файла — честное «забыть».
     retention_days: int = 30
 
@@ -225,6 +227,8 @@ class Policy:
             raise ValueError("retention_days меньше 1: журнал удалялся бы сразу")
         if self.limits.request_chars < self.limits.chunk_chars:
             raise ValueError("request_chars меньше chunk_chars")
+        if self.limits.max_text_chars < self.limits.request_chars:
+            raise ValueError("max_text_chars меньше request_chars")
 
     def action_for(self, klass: str) -> str:
         return self.actions.get(klass, MASK)
@@ -308,7 +312,12 @@ class Policy:
             "allow": [
                 [rule.name, rule.pattern.pattern, sorted(rule.classes)] for rule in self.allow
             ],
-            "limits": [self.limits.chunk_chars, self.limits.request_chars, self.limits.budget_ms],
+            "limits": [
+                self.limits.chunk_chars,
+                self.limits.request_chars,
+                self.limits.max_text_chars,
+                self.limits.budget_ms,
+            ],
             "extra_rules": [
                 [rule.name, rule.klass, rule.pattern.pattern, rule.flags]
                 for rule in self.extra_rules
@@ -439,6 +448,7 @@ def policy_from_dict(data: Mapping[str, Any], source: str | None = None) -> Poli
     limits = Limits(
         chunk_chars=int(raw_limits.get("chunk_chars", Limits().chunk_chars)),
         request_chars=int(raw_limits.get("request_chars", Limits().request_chars)),
+        max_text_chars=int(raw_limits.get("max_text_chars", Limits().max_text_chars)),
         budget_ms=int(raw_limits.get("budget_ms", Limits().budget_ms)),
         retention_days=int(raw_limits.get("retention_days", Limits().retention_days)),
     )

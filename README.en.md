@@ -153,8 +153,9 @@ Everything lives in `policy.json` (see [policy.example.json](policy.example.json
 default.
 
 `restore.block_unresolved: true` makes the proxy reject a response that still
-contains a pseudonym in `tool_use` (default: log only). `limits` are advisory by
-default; `REDACTRAIL_ENFORCE_LIMITS=1` makes `limits.request_chars` hard.
+contains a pseudonym in `tool_use` (default: log only). `limits.request_chars` is
+advisory by default; `limits.max_text_chars` is always a hard fail-closed cap, and
+`REDACTRAIL_ENFORCE_LIMITS=1` makes `request_chars` hard too.
 Transport timeouts: `REDACTRAIL_READ_TIMEOUT` (30 s), `REDACTRAIL_STREAM_TIMEOUT`
 (60 s), stream buffer cap `REDACTRAIL_STREAM_MAX_BUFFER` (32 MB).
 

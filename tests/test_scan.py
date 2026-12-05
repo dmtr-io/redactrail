@@ -133,6 +133,24 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(scan.cache_stats()["misses"], 2)
 
 
+    def test_cache_holds_history_larger_than_32_blocks(self) -> None:
+        policy = load_policy()
+        texts = [f"клиент {i} звонил на +7 999 123-45-{i:02d}" for i in range(120)]
+        for text in texts:
+            scan.detect(text, policy)
+        self.assertGreaterEqual(scan._CACHE_SIZE, 4096)
+        self.assertGreater(len(scan._CACHE), 32)
+        before = scan.cache_stats()["hits"]
+        for text in texts:
+            scan.detect(text, policy)
+        hits = scan.cache_stats()["hits"] - before
+        self.assertGreaterEqual(hits, 120, "повторные блоки должны попадать в кеш")
+
+    def test_huge_text_is_not_cached(self) -> None:
+        policy = load_policy()
+        scan.detect("x" * (scan._CACHE_TEXT_LIMIT + 1), policy)
+        self.assertEqual(len(scan._CACHE), 0)
+
 class RedactionTests(unittest.TestCase):
     def test_secret_is_not_restored(self) -> None:
         policy = load_policy()
@@ -170,27 +188,6 @@ class CodeContextTests(unittest.TestCase):
         self.assertTrue(scan.looks_like_code("if reverses != nil {"))
         text = "if reverses != nil {\n    y := store.NewStore\n}"
         self.assertNotIn("user", {f.klass for f in scan.detect(text, policy, code=True)})
-
-
-class CacheTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.policy = load_policy()
-        scan._CACHE.clear()
-        self.addCleanup(scan._CACHE.clear)
-
-    def test_cache_holds_history_larger_than_32_blocks(self) -> None:
-        # История DSH — сотни блоков; при кеше на 32 записи второй проход
-        # снова сканировал всё. Теперь блоки переживают запрос.
-        texts = [f"клиент {i} звонил на +7 999 123-45-{i:02d}" for i in range(120)]
-        for text in texts:
-            scan.detect(text, self.policy)
-        self.assertGreaterEqual(scan._CACHE_SIZE, 4096)
-        self.assertGreater(len(scan._CACHE), 32)
-        before = scan.cache_stats()["hits"]
-        for text in texts:
-            scan.detect(text, self.policy)
-        hits = scan.cache_stats()["hits"] - before
-        self.assertGreaterEqual(hits, 120, "повторные блоки должны попадать в кеш")
 
 
 if __name__ == "__main__":

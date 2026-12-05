@@ -192,7 +192,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -NoAudit
 | `allow` | GUID, URL, ISO-даты, свои токены |
 | `restore` | разворачивать текст и `tool_use`; `block_unresolved` — блокировать ответ, если в `tool_use` осталась заглушка (по умолчанию только предупреждение) |
 | `request` | разрешённые поля, роли и типы блоков |
-| `limits` | куски текста, размер и бюджет разбора: превышение — в журнал; жёсткая блокировка по `REDACTRAIL_ENFORCE_LIMITS=1`; retention |
+| `limits` | куски текста, мягкий предел `request_chars` (в журнал), жёсткий `max_text_chars` (fail-closed) и бюджет разбора; `REDACTRAIL_ENFORCE_LIMITS=1` делает жёстким и `request_chars`; retention |
 | `review` | адрес и модель локального аудита |
 | `extra_rules` | дополнительные регулярки, принятые человеком |
 
@@ -209,7 +209,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -NoAudit
 | `REDACTRAIL_READ_TIMEOUT` | предел ожидания тела запроса, с (30) |
 | `REDACTRAIL_STREAM_TIMEOUT` | предел ожидания строки SSE, с (60) |
 | `REDACTRAIL_STREAM_MAX_BUFFER` | предел буфера блока в стриме, байт (32 МБ) |
-| `REDACTRAIL_ENFORCE_LIMITS=1` | блокировать запрос сверх `limits.request_chars` |
+| `REDACTRAIL_ENFORCE_LIMITS=1` | блокировать запрос сверх `limits.request_chars` (жёсткий `max_text_chars` действует всегда) |
 | `REDACTRAIL_REVIEW_URL` | адрес локальной модели аудита |
 
 ## Скриншоты

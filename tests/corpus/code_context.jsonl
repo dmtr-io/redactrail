@@ -1,0 +1,8 @@
+{"text": "package main\n// login: alice.ivanov\nfunc f() {}", "code": true, "user": 1}
+{"text": "package main\n/* alice.ivanov */\nfunc f() {}", "code": true, "user": 1}
+{"text": "package main\nfunc f() { y := alice.ivanov }", "code": true, "user": 0}
+{"text": "package main\nfunc f() string { return \"store.NewStore\" }", "code": true, "user": 0}
+{"text": "package main\nvar login = \"alice.ivanov\"", "code": true, "user": 1}
+{"text": "package main\nvar x = \"alice.ivanov\"", "code": true, "user": 0}
+{"text": "C:\\Users\\alice.ivanov\\file.go", "code": true, "user": 1}
+{"text": "смотри \"alice.ivanov\" в тексте", "code": false, "user": 1}

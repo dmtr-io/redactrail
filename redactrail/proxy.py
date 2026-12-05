@@ -647,6 +647,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
         """
         limits = self.server.policy.limits
         chars = sanitizer.text_chars
+        if chars > limits.max_text_chars:
+            self.server._log(
+                "request_hard_limit",
+                chars=chars,
+                limit=limits.max_text_chars,
+            )
+            raise BlockedRequest(
+                "limits",
+                f"в запросе {chars} символов текста, жёсткий предел "
+                f"{limits.max_text_chars}: сократите контекст",
+            )
         budget_ms = limits.budget_ms * max(1.0, chars / 100_000.0)
         if elapsed_ms > budget_ms:
             self.server._log(
