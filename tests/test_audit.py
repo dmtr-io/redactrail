@@ -28,10 +28,18 @@ class AppendTests(unittest.TestCase):
     def test_record_includes_skipped_user_when_present(self) -> None:
         with support.scratch_dir() as tmp:
             journal = AuditJournal(tmp, retention_days=30)
-            journal.record("strict", {"user": 1}, None, 100, skipped_user=3)
+            journal.record(
+                "strict",
+                {"user": 1},
+                None,
+                100,
+                skipped_user=3,
+                skipped_samples=[{"where": "messages[0][0][0]", "hash": "a" * 16, "length": 9}],
+            )
             lines = (tmp / f"{date.today().isoformat()}.jsonl").read_text(encoding="utf-8").splitlines()
             record = json.loads(lines[0])
             self.assertEqual(record["skipped_user"], 3)
+            self.assertEqual(record["skipped_user_samples"][0]["hash"], "a" * 16)
 
     def test_concurrent_writes_do_not_interleave(self) -> None:
         with support.scratch_dir() as tmp:
@@ -92,8 +100,8 @@ class SeedTests(unittest.TestCase):
         with support.scratch_dir() as tmp:
             journal = AuditJournal(tmp, retention_days=30)
             tokens = {
-                "person": {"[[PERSON_AAAAAAAAAA]]", "[[PERSON_BBBBBBBBBB]]"},
-                "phone": {"[[PHONE_CCCCCCCCCC]]"},
+                "person": {"[[P_AAAAAAAAAA]]", "[[P_BBBBBBBBBB]]"},
+                "phone": {"[[T_CCCCCCCCCC]]"},
             }
             journal.record("strict", {"person": 3, "phone": 1}, None, 100, tokens=tokens)
             journal.record("strict", {"person": 3, "phone": 1}, None, 100, tokens=tokens)
@@ -108,12 +116,12 @@ class SeedTests(unittest.TestCase):
     def test_seed_remembers_seen_tokens(self) -> None:
         with support.scratch_dir() as tmp:
             journal = AuditJournal(tmp, retention_days=30)
-            journal.record("strict", {"person": 1}, None, 10, tokens={"person": {"[[PERSON_AAAAAAAAAA]]"}})
+            journal.record("strict", {"person": 1}, None, 10, tokens={"person": {"[[P_AAAAAAAAAA]]"}})
 
             restarted = AuditJournal(tmp, retention_days=30)
             restarted.seed()
             self.assertEqual(restarted.snapshot()["unique"], {"person": 1})
-            restarted.record("strict", {"person": 1}, None, 10, tokens={"person": {"[[PERSON_AAAAAAAAAA]]"}})
+            restarted.record("strict", {"person": 1}, None, 10, tokens={"person": {"[[P_AAAAAAAAAA]]"}})
             path = tmp / f"{date.today().isoformat()}.jsonl"
             last = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual(last["new"], {}, "значение было до перезапуска — оно не новое")

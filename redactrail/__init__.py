@@ -5,7 +5,7 @@
 это ещё один способ сломать работу и ещё один поставщик, которому нужно доверять.
 """
 
-__version__ = "0.1.55"
+__version__ = "0.1.56"
 
 from .detections import Finding
 from .pseudonym import Pseudonymizer, load_or_create_key

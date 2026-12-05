@@ -281,5 +281,16 @@ class CodeContextTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
 
 
+    def test_profile_and_mount_paths_are_masked(self) -> None:
+        login = "alice" + "." + "ivanov"
+        for text in (
+            "D:" + "\\\\Profiles\\\\" + login + "\\\\notes.go",
+            "/mnt/" + login + "/data.go",
+        ):
+            with self.subTest(text=text):
+                found = [f for f in entities.find_entities(text, code=True) if f.klass == "user"]
+                self.assertEqual(len(found), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

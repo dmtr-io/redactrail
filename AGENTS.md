@@ -34,7 +34,7 @@
 | Синтаксис (как в CI) | `python -m compileall -q redactrail tests scripts` |
 | Импорт точек входа (как в CI) | `python -c "import redactrail, redactrail.app, redactrail.admin, redactrail.review, redactrail.verify"` |
 | Собрать релизный архив | `python scripts/build_release.py` |
-| Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.55.zip -NoPython -NoStart` |
+| Проверить установщик из архива | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SourcePath .\dist\redactrail-0.1.56.zip -NoPython -NoStart` |
 | Скан секретов локально | `gitleaks detect --source . --redact -v` (gitleaks 8.30.1) |
 | Статус и health прокси | `powershell -ExecutionPolicy Bypass -File .\menu.ps1 -Action status` |
 | Поднять автозапуск сейчас | `schtasks /run /tn redactrail` |
@@ -133,16 +133,23 @@ install.ps1       установщик; uninstall.ps1 — удаление
 policy.example.json  публичный пример политики
 ```
 
-## Логины в коде (0.1.54)
+## Логины и код (0.1.54+)
 
 - `user` в коде маскируется только при контексте: слово-ключ
   (`login/user/email/...`), комментарий (`//`, `#`, `--`, `/* */`) или
-  path-логин (`Users\`, `/home/`). Точечные идентификаторы вне строк и
-  селекторы `pkg.Name` в строках без ключа — не логины.
-- Пропуски считаются в `audit/*.jsonl` как `skipped_user` (значений нет).
+  path-логин (`Users\`, `/home/`, `Profiles`, `/mnt/`, `/var/`). Точечные
+  идентификаторы вне строк и селекторы `pkg.Name` в строках без ключа — не логины.
+- 3C: NER в коде — только по комментариям; имена в строковых литералах кода
+  могут не находиться (быстрее).
+- 4B: неразвёрнутый токен в любом `tool_use.input` — 502; текст только журнал.
+- 1B: в `audit/*.jsonl` — `skipped_user` и сэмплы `where/hash/length`; в
+  админке строки «Пропущено в коде».
+- 6B: path-логины также в `Profiles`, `Documents and Settings`, `/mnt/`,
+  `/var/`, `/opt/`, `/srv/`, `/root/`.
+- V6: короткие префиксы токенов (`[[P_...]]`, `[[U_...]]`, `[[SA_...]]`), хеш
+  и стабильность прежние.
 - Проза, строки в прозе и `extra_rules` работают как раньше; ослабление
   правил — только осознанно, с тестом и прогоном корпуса.
-
 ## Определение готовности (definition of done)
 
 - `python -m unittest discover -s tests -t .` — зелёный;
@@ -157,7 +164,7 @@ policy.example.json  публичный пример политики
 - для изменений установщика — прогон `install.ps1`/`uninstall.ps1` из архива;
 - CI зелёный, включая `Secret scan` и `Installer smoke test`.
 
-## Пуш и релиз (особенности, проверено на 0.1.55)
+## Пуш и релиз (особенности, проверено на 0.1.56)
 
 1. **Пуш требует полного доступа.** В песочнице credential helper Git падает
    (`couldn't create signal pipe, Win32 error 5` → `could not read Username`).

@@ -58,7 +58,7 @@ class FakeUpstream(BaseHTTPRequestHandler):
         self.server.requests.append({"path": self.path, "body": parsed, "raw": body})
 
         token_match = TOKEN_RE.search(body.decode("utf-8"))
-        token = token_match.group(0) if token_match else "[[PERSON_0000000000]]"
+        token = token_match.group(0) if token_match else "[[P_0000000000]]"
 
         fixed = getattr(self.server, "fixed_body", None)
         if fixed is not None:
@@ -73,7 +73,7 @@ class FakeUpstream(BaseHTTPRequestHandler):
             return
 
         token_match = TOKEN_RE.search(body.decode("utf-8"))
-        token = token_match.group(0) if token_match else "[[PERSON_0000000000]]"
+        token = token_match.group(0) if token_match else "[[P_0000000000]]"
 
         if parsed.get("stream"):
             payload = SSE_TEMPLATE.format(token=token).encode("utf-8")
@@ -330,7 +330,7 @@ class BlockingTests(ProxyTestCase):
         )
         raw = self.upstream.requests[0]["raw"].decode("utf-8")
         self.assertNotIn("hunter2secret", raw)
-        self.assertIn("[[SECRET", raw)
+        self.assertIn("[[SA", raw)
         # Провайдер повторил токен секрета в tool_use: развернуть его нельзя
         # (секреты не разворачиваются), поэтому ответ блокируется, а не пишется
         # в файл заглушкой.
@@ -372,7 +372,7 @@ class ForwardingTests(ProxyTestCase):
         self.assertEqual(len(self.upstream.requests), 1)
         raw = self.upstream.requests[0]["raw"].decode("utf-8")
         self.assertNotIn("Иванов", raw)
-        self.assertIn("[[PERSON_", raw)
+        self.assertIn("[[P_", raw)
 
     def test_auth_header_forwarded(self) -> None:
         self.post_messages(base_payload()).read()
@@ -641,7 +641,7 @@ class UnresolvedTokenTests(ProxyTestCase):
                     "type": "tool_use",
                     "id": "toolu_1",
                     "name": "write_file",
-                    "input": {"path": "[[PERSON_DEADBEEF00]]"},
+                    "input": {"path": "[[P_DEADBEEF00]]"},
                 }
             ],
         }
@@ -662,7 +662,7 @@ class UnresolvedTokenTests(ProxyTestCase):
                     "name": "write_file",
                     "input": {
                         "path": "backend/internal/ledger/ledger_test.go",
-                        "content": "if [[PERSON_DEADBEEF00]] {",
+                        "content": "if [[P_DEADBEEF00]] {",
                     },
                 }
             ],
@@ -729,15 +729,15 @@ class UnresolvedTokenTests(ProxyTestCase):
     def test_text_with_unresolved_token_is_passed(self) -> None:
         body = {
             "type": "message",
-            "content": [{"type": "text", "text": "видел [[PERSON_DEADBEEF00]] в логе"}],
+            "content": [{"type": "text", "text": "видел [[P_DEADBEEF00]] в логе"}],
         }
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
         response = self.post_messages(base_payload())
         self.assertEqual(response.status, 200)
-        self.assertIn("[[PERSON_DEADBEEF00]]", response.read().decode("utf-8"))
+        self.assertIn("[[P_DEADBEEF00]]", response.read().decode("utf-8"))
 
-    def test_tool_use_content_with_unresolved_token_is_passed(self) -> None:
-        # Токен в содержимом обычного файла — заглушка, а не поломка: ответ отдаётся.
+    def test_tool_use_content_with_unresolved_token_is_blocked(self) -> None:
+        # 4B: заглушка в содержимом любого файла — отказ, а не тихая порча.
         body = {
             "type": "message",
             "content": [
@@ -745,17 +745,17 @@ class UnresolvedTokenTests(ProxyTestCase):
                     "type": "tool_use",
                     "id": "toolu_1",
                     "name": "write_file",
-                    "input": {"path": "notes.md", "content": "x [[PERSON_DEADBEEF00]]"},
+                    "input": {"path": "notes.md", "content": "x [[P_DEADBEEF00]]"},
                 }
             ],
         }
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
         response = self.post_messages(base_payload())
-        self.assertEqual(response.status, 200)
-        self.assertIn("[[PERSON_DEADBEEF00]]", response.read().decode("utf-8"))
+        self.assertEqual(response.status, 502)
+        self.assertIn("неразвёрнутый токен", response.read().decode("utf-8"))
 
-    def test_source_tool_use_token_is_passed_by_default(self) -> None:
-        # По умолчанию заглушка в .go остаётся, ответ отдаётся (предупреждение).
+    def test_source_tool_use_token_is_blocked(self) -> None:
+        # 4B: заглушка в .go-файле не отдаётся — файл получил бы токен.
         body = {
             "type": "message",
             "content": [
@@ -763,13 +763,13 @@ class UnresolvedTokenTests(ProxyTestCase):
                     "type": "tool_use",
                     "id": "toolu_1",
                     "name": "write_file",
-                    "input": {"path": "ledger.go", "content": "if [[USER_DEADBEEF00]] {"},
+                    "input": {"path": "ledger.go", "content": "if [[U_DEADBEEF00]] {"},
                 }
             ],
         }
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
         response = self.post_messages(base_payload())
-        self.assertEqual(response.status, 200)
+        self.assertEqual(response.status, 502)
 
     def test_source_tool_use_token_blocks_in_strict_policy(self) -> None:
         body = {
@@ -779,7 +779,7 @@ class UnresolvedTokenTests(ProxyTestCase):
                     "type": "tool_use",
                     "id": "toolu_1",
                     "name": "write_file",
-                    "input": {"path": "ledger.go", "content": "if [[USER_DEADBEEF00]] {"},
+                    "input": {"path": "ledger.go", "content": "if [[U_DEADBEEF00]] {"},
                 }
             ],
         }
@@ -787,7 +787,7 @@ class UnresolvedTokenTests(ProxyTestCase):
         response = self.post_to(self.strict_proxy(), base_payload())
         self.assertEqual(response.status, 502)
 
-    def test_stream_tool_use_token_passed_by_default(self) -> None:
+    def test_stream_tool_use_token_blocks_by_default(self) -> None:
         events = [
             (
                 "content_block_start",
@@ -804,7 +804,7 @@ class UnresolvedTokenTests(ProxyTestCase):
                     "index": 1,
                     "delta": {
                         "type": "input_json_delta",
-                        "partial_json": "{\"path\": \"ledger.go\", \"content\": \"if [[USER_DEADBEEF00]] {\"}",
+                        "partial_json": "{\"path\": \"ledger.go\", \"content\": \"if [[U_DEADBEEF00]] {\"}",
                     },
                 },
             ),
@@ -816,7 +816,7 @@ class UnresolvedTokenTests(ProxyTestCase):
         self.upstream.fixed_body = ("text/event-stream; charset=utf-8", payload)
         response = self.post_messages(base_payload(stream=True))
         text = response.read().decode("utf-8")
-        self.assertNotIn("event: error", text)
+        self.assertIn("event: error", text)
 
     def test_stream_tool_use_token_blocks_in_strict_policy(self) -> None:
         events = [
@@ -835,7 +835,7 @@ class UnresolvedTokenTests(ProxyTestCase):
                     "index": 1,
                     "delta": {
                         "type": "input_json_delta",
-                        "partial_json": "{\"path\": \"ledger.go\", \"content\": \"if [[USER_DEADBEEF00]] {\"}",
+                        "partial_json": "{\"path\": \"ledger.go\", \"content\": \"if [[U_DEADBEEF00]] {\"}",
                     },
                 },
             ),

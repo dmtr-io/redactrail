@@ -26,7 +26,7 @@ TOKEN = "test-token-123"
 def prepare_root(tmp: Path) -> Path:
     import shutil
 
-    # [[PERSON_4939D9FFD4]] политика, а не живая: пользователь меняет настройки в админке,
+    # [[P_4939D9FFD4]] политика, а не живая: пользователь меняет настройки в админке,
     # и тесты не должны от этого зависеть.
     shutil.copyfile(support.source_policy(), tmp / "policy.json")
     policy = json.loads((tmp / "policy.json").read_text(encoding="utf-8"))
@@ -67,7 +67,7 @@ def prepare_root(tmp: Path) -> Path:
             "payload": "конфиденциально",
             "count": 12,
             "verdict": "бойлерплейт",
-            "window": "…внизу письма: [[PERSON_1C2D]] — конфиденциально…",
+            "window": "…внизу письма: [[P_1C2D]] — конфиденциально…",
             "action": "убрать из маркеров",
         },
         {

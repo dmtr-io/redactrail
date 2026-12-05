@@ -9,7 +9,7 @@
 
 * ``masked`` — сколько раз сработало правило в этом запросе;
 * ``new`` — какие псевдонимы встретились **впервые за сутки**. Псевдоним
-  (`[[PERSON_AB12CD34EF]]`) стабилен для значения, поэтому сумма ``new`` по дню
+  (`[[P_AB12CD34EF]]`) стабилен для значения, поэтому сумма ``new`` по дню
   даёт число разных замаскированных значений, а не число срабатываний. Без него
   сводка «за сегодня» умножалась бы на число запросов: DSH пересылает всю
   переписку в каждом запросе, и одни и те же имена считались бы заново.
@@ -31,7 +31,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 #: Версия схемы строки журнала. Меняется, когда меняется набор полей.
 #: 2 — появилось поле ``new``: впервые встреченные псевдонимы за сутки.
@@ -43,7 +43,7 @@ _DATE_IN_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
 
 def _token_suffix(token: str) -> str:
-    """Хвост псевдонима: ``[[PERSON_AB12CD34EF]]`` → ``AB12CD34EF``.
+    """Хвост псевдонима: ``[[P_AB12CD34EF]]`` → ``AB12CD34EF``.
 
     В журнал идёт только он. Этого достаточно, чтобы не посчитать одно значение
     дважды, но недостаточно, чтобы восстановить само значение.
@@ -214,6 +214,7 @@ class AuditJournal:
         payload_bytes: int = 0,
         tokens: Mapping[str, Iterable[str]] | None = None,
         skipped_user: int = 0,
+        skipped_samples: Sequence[Mapping[str, Any]] | None = None,
     ) -> None:
         with self._lock:
             today = date.today()
@@ -250,6 +251,9 @@ class AuditJournal:
             }
             if skipped_user:
                 record["skipped_user"] = skipped_user
+            if skipped_samples:
+                # Только where/hash/length: значения сюда не попадают.
+                record["skipped_user_samples"] = [dict(item) for item in skipped_samples[:5]]
             path = self.directory / f"{today.isoformat()}.jsonl"
             append_line(path, json.dumps(record, ensure_ascii=False) + "\n")
 

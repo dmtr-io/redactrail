@@ -121,6 +121,8 @@ class SanitizeResult:
     tokens: dict[str, set[str]] = field(default_factory=dict)
     #: Сколько `user`-значений в коде пропущено как идентификаторы (V2).
     skipped_user: int = 0
+    #: Безопасные сэмплы пропусков: место, HMAC-хеш и длина (без значений).
+    skipped_samples: list[dict] = field(default_factory=list)
 
 
 #: Расширения исходников: содержимое такого tool_use — код, а не проза.
@@ -141,8 +143,8 @@ def _is_source_input(value: Any) -> bool:
     return False
 
 
-#: Токен логина в тексте ответа.
-_LOGIN_TOKEN = re.compile(r"\[\[USER_[0-9A-F]{10}\]\]")
+#: Токен логина в тексте ответа: короткий `U` и старый `USER` (совместимость).
+_LOGIN_TOKEN = re.compile(r"\[\[(?:USER|U)_[0-9A-F]{10}\]\]")
 
 
 def is_source_input(value: Any) -> bool:
@@ -240,6 +242,7 @@ class Sanitizer:
         self.text_chars = 0
         self._tokens = {}
         self._stats = {"user_skipped": 0}
+        self._skips: list[dict] = []
         if self.policy.mode == "off":
             return SanitizeResult(dict(payload), {}, 0)
         if not isinstance(payload, Mapping):
@@ -252,6 +255,7 @@ class Sanitizer:
             dict(self._classes),
             {klass: set(tokens) for klass, tokens in self._tokens.items()},
             skipped_user=self._stats["user_skipped"],
+            skipped_samples=list(self._skips),
         )
 
     # --- верхний уровень ----------------------------------------------
@@ -541,7 +545,18 @@ class Sanitizer:
         self.text_chars += len(text)
         if code is None:
             code = self._tool_result_depth > 0 or scan.looks_like_code(text)
-        findings = scan.detect(text, self.policy, code=code, stats=self._stats)
+        skips: list[str] = []
+        findings = scan.detect(text, self.policy, code=code, stats=self._stats, skips=skips)
+        for value in skips:
+            if len(self._skips) >= 10:
+                break
+            self._skips.append(
+                {
+                    "where": where,
+                    "hash": self.pseudonymizer.value_hash("user", value),
+                    "length": len(value),
+                }
+            )
         for finding in findings:
             if self.policy.is_block(finding.klass):
                 self._notify(text, finding, where)
@@ -791,4 +806,31 @@ def has_unresolved_tool_use(value: Any) -> bool:
         return any(has_unresolved_tool_use(item) for item in value.values())
     if isinstance(value, list):
         return any(has_unresolved_tool_use(item) for item in value)
+    return False
+
+
+def _contains_unresolved(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(_UNRESOLVED.search(value))
+    if isinstance(value, Mapping):
+        return any(_contains_unresolved(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_unresolved(item) for item in value)
+    return False
+
+
+def unresolved_in_tool_use_input(value: Any) -> bool:
+    """4B: неразвёрнутый токен в любом `tool_use.input` — заглушка попадёт в инструмент.
+
+    Исключение — тестовые файлы: там литералы-токены являются фикстурами.
+    """
+    if isinstance(value, Mapping):
+        if value.get("type") == "tool_use":
+            input_value = value.get("input")
+            if isinstance(input_value, Mapping) and is_test_path(_source_path(input_value)):
+                return False
+            return _contains_unresolved(input_value)
+        return any(unresolved_in_tool_use_input(item) for item in value.values())
+    if isinstance(value, list):
+        return any(unresolved_in_tool_use_input(item) for item in value)
     return False

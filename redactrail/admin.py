@@ -218,6 +218,7 @@ class AdminState:
         fresh = 0
         skipped_user = 0
         skipped_requests = 0
+        skipped_samples: list[dict] = []
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -234,6 +235,10 @@ class AdminState:
             if skipped:
                 skipped_user += skipped
                 skipped_requests += 1
+            samples = record.get("skipped_user_samples")
+            if isinstance(samples, list):
+                skipped_samples.extend(item for item in samples if isinstance(item, dict))
+                skipped_samples = skipped_samples[-5:]
             for klass, count in (record.get("masked") or {}).items():
                 masked[klass] = masked.get(klass, 0) + int(count)
             for klass, values in (record.get("new") or {}).items():
@@ -255,6 +260,7 @@ class AdminState:
             "blocked": dict(sorted(blocked.items(), key=lambda kv: -kv[1])),
             "skipped_user": skipped_user,
             "skipped_requests": skipped_requests,
+            "skipped_samples": skipped_samples,
         }
 
     def cache_stats(self) -> dict | None:
@@ -476,7 +482,7 @@ class AdminState:
 
         Текст никуда не отправляется и не сохраняется: в журнал попадают только
         классы и длина. Превью показывает метки `<PERSON>`, реальный запрос получит
-        псевдоним `[[PERSON_…]]`.
+        псевдоним `[[P_…]]`.
         """
         policy = self._policy()
         findings = scan.detect(text, policy)
