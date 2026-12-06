@@ -159,6 +159,10 @@ def _surname_by_suffix_low(low: str) -> bool:
         return False
     if low in ru_names.NOT_SURNAMES or low in ru_names.COMMON_NON_SURNAMES:
         return False
+    # «Shell-скриптов», «I-агентов»: часть составного токена — обычное слово,
+    # а не фамилия. Настоящие двойные фамилии («Римский-Корсаков») проходят.
+    if any(part in ru_names.COMMON_NON_SURNAMES for part in re.split(r"[-']", low)):
+        return False
     return bool(_SURNAME_TAIL_RE.search(low))
 
 

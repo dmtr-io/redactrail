@@ -956,6 +956,22 @@ class AdminTests(unittest.TestCase):
             self.assertEqual(stats["skipped_user"], 3)
             self.assertEqual(stats["skipped_requests"], 1)
 
+    def test_request_stats_counts_restore_block_once(self) -> None:
+        with support.scratch_dir() as tmp:
+            audit = tmp / "audit"
+            audit.mkdir()
+            (audit / f"{TODAY}.jsonl").write_text(
+                json.dumps({"masked": {"user": 1}}) + "\n"
+                + json.dumps({"restore_blocked": "tool_use", "where": "messages[0]"}) + "\n"
+                + json.dumps({"blocked": "secret_assign"}) + "\n",
+                encoding="utf-8",
+            )
+            state = AdminState(tmp)
+            stats = state.request_stats()
+            self.assertEqual(stats["requests"], 2)
+            self.assertEqual(stats["blocked"], {"tool_use": 1, "secret_assign": 1})
+            self.assertEqual(stats["restore_blocked"], {"tool_use": 1})
+
 
 class AdminUrlTests(unittest.TestCase):
     def test_url_file_has_no_token(self) -> None:

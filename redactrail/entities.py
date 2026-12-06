@@ -340,15 +340,47 @@ _NUMBER_RUN = _pattern(
     rf"(?<!\d)\d[\d{_SPACE}{_DASH}]{{6,32}}\d(?!\d)"
 )
 
+#: Метки, при которых число с пробелами/дефисами всё ещё реквизит:
+#: «ИНН 7707 083 843», «СНИЛС 112-233-445 94», «карта 4111 1111 1111 1111».
+_NUMBER_LABEL = re.compile(
+    r"(?i)\b(?:инн|огрн|огрнип|снилс|карта|карты|карту|картой|"
+    r"сч[её]т|р/с|расч[её]тн\w*)\b"
+)
+
+#: Дата или время внутри цифровой цепочки: «2026-11-28 11» — не ИНН.
+_DATE_TIME = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}:\d{2}")
+
+#: Хвост имени файла: «1234567890123.log» — не ОГРН.
+_FILE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,8}")
+
+
+def _number_labeled(text: str, start: int) -> bool:
+    line_start = text.rfind("\n", 0, start) + 1
+    prefix = text[max(line_start, start - 40) : start]
+    return bool(_NUMBER_LABEL.search(prefix))
+
 
 def _number_findings(text: str) -> list[Finding]:
-    """Классифицировать числовые цепочки: ИНН, СНИЛС, ОГРН, карта."""
+    """Классифицировать числовые цепочки: ИНН, СНИЛС, ОГРН, карта.
+
+    Число с пробелами/дефисами без метки — не реквизит: так дата-время
+    `2026-11-28 11` переставала быть ИНН, а хвост имени лога — ОГРН.
+    Форматированные реквизиты по-прежнему ловятся меткой или `_INN_LABEL`.
+    """
     findings: list[Finding] = []
     for match in _NUMBER_RUN.finditer(text):
         value = match.group(0)
+        start, end = match.span(0)
+        # Дата/время и число из имени файла — не реквизиты, даже если
+        # контрольная сумма случайно сходится.
+        if _DATE_TIME.search(value) or text[end : end + 1] == ":":
+            continue
+        if _FILE_SUFFIX.match(text, end):
+            continue
+        if any(char in " -" for char in value) and not _number_labeled(text, start):
+            continue
         number = _digits(value)
         length = len(number)
-        start, end = match.span(0)
 
         if length == 10 and checksums.inn10_ok(number):
             findings.append(Finding(start, end, "inn", value))
@@ -407,21 +439,27 @@ def _in_comment(text: str, position: int) -> bool:
 
 _CREDENTIAL = re.compile(
     r"(?i)\b(login|username|user|email|e-mail|account|password|passwd|pass|auth|token|credential)\b"
+    r"[\"']?\s*(?:[:=]|\()"
 )
+
+#: Сколько слов перед находкой смотреть на слово-ключ. Presidio для контекста
+#: берёт окно из пяти слов до сущности, а не всю строку: иначе любое `"user"`
+#: в строке делает логином соседний `finding.klass`.
+_CREDENTIAL_WINDOW = 5
 
 
 def _credential_context(text: str, start: int, end: int) -> bool:
-    """Рядом слово-ключ логина/конфига? Тогда значение в строке кода — ПДн.
+    """Слово-ключ логина/конфига перед значением? Тогда это ПДн.
 
-    Само значение исключается: `user.name` не становится «контекстом» из-за
-    собственной левой части.
+    Окно из пяти слов до находки и требования присваивания или вызова
+    (`login=`, `user:`, `"user":`, `login(`) — как у Presidio. Слова после
+    находки не считаются: `finding.klass == "user"` — сравнение с ролью,
+    а не логин. Само значение исключается из окна.
     """
     line_start = text.rfind("\n", 0, start) + 1
-    line_end = text.find("\n", end)
-    line_end = len(text) if line_end < 0 else line_end
     before = text[line_start:start]
-    after = text[end:line_end]
-    return bool(_CREDENTIAL.search(before + " " + after))
+    window = " ".join(before.split()[-_CREDENTIAL_WINDOW:])
+    return bool(_CREDENTIAL.search(window))
 
 
 def comment_ranges(text: str) -> list[tuple[int, int]]:

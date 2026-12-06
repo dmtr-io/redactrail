@@ -214,6 +214,7 @@ class AdminState:
         masked: dict[str, int] = {}
         unique: dict[str, int] = {}
         blocked: dict[str, int] = {}
+        restore_blocked: dict[str, int] = {}
         requests = 0
         fresh = 0
         skipped_user = 0
@@ -227,6 +228,13 @@ class AdminState:
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if record.get("restore_blocked"):
+                # Restore-отказ — не новый запрос: он увеличивает `blocked`
+                # и отдельный счётчик, но не `requests` (ADR-0005, D4).
+                klass = str(record["restore_blocked"])
+                blocked[klass] = blocked.get(klass, 0) + 1
+                restore_blocked[klass] = restore_blocked.get(klass, 0) + 1
                 continue
             requests += 1
             if "new" in record:
@@ -258,6 +266,7 @@ class AdminState:
             # за такой день неполные, и сводка обязана это сказать.
             "unique_partial": 0 < fresh < requests,
             "blocked": dict(sorted(blocked.items(), key=lambda kv: -kv[1])),
+            "restore_blocked": dict(sorted(restore_blocked.items(), key=lambda kv: -kv[1])),
             "skipped_user": skipped_user,
             "skipped_requests": skipped_requests,
             "skipped_samples": skipped_samples,
