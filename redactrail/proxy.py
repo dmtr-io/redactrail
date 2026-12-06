@@ -52,7 +52,7 @@ from .sanitizer import (
     suspicious_login_tokens,
     unresolved_in_paths,
     unresolved_in_source_content,
-    unresolved_in_tool_use_input,
+    unresolved_tool_use_details,
     unresolved_tokens,
 )
 from .runtime import enable_utf8_output
@@ -136,6 +136,8 @@ class SseRestorer:
         self._holdback = max((len(token) for token in table), default=0) if restore_text else 0
         #: Неразвёрнутый токен в tool_use: поток обрывается понятной ошибкой.
         self.failed = False
+        #: Где именно остался токен: (JSON-путь, токен) — для журнала и аудита.
+        self.failed_details: list[tuple[str, str]] = []
         #: Сколько токенов осталось в тексте (заглушки, значения нет в таблице).
         self.unresolved_text = 0
 
@@ -268,6 +270,9 @@ class SseRestorer:
             if is_protected_source(raw_parsed) and login_tokens_outside(raw_parsed):
                 if self.block_unresolved:
                     self.failed = True
+                    self.failed_details = unresolved_tool_use_details(
+                        {"type": "tool_use", "input": raw_parsed}
+                    )
                     return [self._error_frame()]
                 self.unresolved_text += 1
             restored = self._restore(raw)
@@ -275,8 +280,12 @@ class SseRestorer:
                 parsed = json.loads(restored) if restored else {}
             except json.JSONDecodeError:
                 parsed = {}
-            if unresolved_in_tool_use_input({"type": "tool_use", "input": parsed}):
+            details = unresolved_tool_use_details(
+                {"type": "tool_use", "input": parsed}
+            )
+            if details:
                 self.failed = True
+                self.failed_details = details
                 return [self._error_frame()]
 
         frames: list[str] = []
@@ -319,7 +328,10 @@ class SseRestorer:
             "type": "error",
             "error": {
                 "type": "restore_error",
-                "message": "ответ содержит неразвёрнутый токен в tool_use — повторите запрос",
+                "message": (
+                "ответ содержит неразвёрнутый токен в tool_use — удалите его "
+                "из контекста или начните новый чат"
+            ),
             },
         }
         return f"event: error\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -732,6 +744,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.server._log("stream_broken", error=str(error))
         finally:
             self.close_connection = True
+        if restorer.failed_details:
+            self._record_restore_block("tool_use", restorer.failed_details)
         if restorer.unresolved_text:
             self.server._log("restore_unresolved", count=restorer.unresolved_text)
 
@@ -756,24 +770,36 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if suspicious_login_tokens(parsed):
             self.server._log("restore_suspicious")
             if strict:
+                self._record_restore_block("suspicious_login")
                 self._send_blocked(
                     502,
                     "restore",
                     "модель перепутала идентификатор: токен логина вне строки в файле-исходнике — повторите запрос",
                 )
                 return
-        if self.server.policy.restore.tool_use and unresolved_in_tool_use_input(restored):
+        details = (
+            unresolved_tool_use_details(restored)
+            if self.server.policy.restore.tool_use
+            else []
+        )
+        if details:
+            self._record_restore_block("tool_use", details)
             self._send_blocked(
                 502,
                 "restore",
-                "ответ содержит неразвёрнутый токен в tool_use — повторите запрос",
+                "ответ содержит неразвёрнутый токен в tool_use — удалите его "
+                "из контекста или начните новый чат",
             )
             return
         if strict and unresolved_in_source_content(restored):
+            self._record_restore_block(
+                "source_content", unresolved_tool_use_details(restored)
+            )
             self._send_blocked(
                 502,
                 "restore",
-                "ответ содержит неразвёрнутый токен в tool_use — повторите запрос",
+                "ответ содержит неразвёрнутый токен в tool_use — удалите его "
+                "из контекста или начните новый чат",
             )
             return
         self._send_json(200, restored, content_type=content_type)
@@ -784,6 +810,23 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self._send_bytes(response.status, content_type, body)
 
     # --- ответы --------------------------------------------------------
+
+    def _record_restore_block(
+        self, reason: str, details: list[tuple[str, str]] | None = None
+    ) -> None:
+        """Учесть restore-отказ: общий blocked и отдельный счётчик, без значений."""
+        self.server.audit.record_restore_block(
+            self.server.policy.mode,
+            reason,
+            where=details[0][0] if details else "",
+        )
+        self.server._log(
+            "restore_blocked",
+            reason=reason,
+            count=len(details) if details else 1,
+            where=details[0][0] if details else "",
+            token=details[0][1] if details else "",
+        )
 
     def _send_blocked(self, status: int, klass: str, message: str) -> None:
         if not message.startswith("[redactrail]"):

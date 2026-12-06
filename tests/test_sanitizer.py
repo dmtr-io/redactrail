@@ -667,7 +667,7 @@ class RestoreTableTests(unittest.TestCase):
 
     def test_tool_result_identifier_without_context_is_skipped(self) -> None:
         instance = make_sanitizer()
-        text = 'var x = "' + "model" + "." + "path" + '"'
+        text = 'var x = "' + "model" + "." + "mapper" + '"'
         result = instance.sanitize(
             payload(
                 messages=[

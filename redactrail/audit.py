@@ -137,6 +137,8 @@ class RequestStats:
     bytes: int = 0
     masked: dict[str, int] = field(default_factory=dict)
     blocked_classes: dict[str, int] = field(default_factory=dict)
+    #: Restore-отказы: отдельный счётчик, но они же входят в ``blocked``.
+    restore_blocked: dict[str, int] = field(default_factory=dict)
     #: Сколько **разных** значений замаскировано: первые встречи псевдонимов.
     unique: dict[str, int] = field(default_factory=dict)
 
@@ -151,6 +153,9 @@ class RequestStats:
     def add_blocked(self, klass: str) -> None:
         self.blocked += 1
         self.blocked_classes[klass] = self.blocked_classes.get(klass, 0) + 1
+
+    def add_restore_blocked(self, klass: str) -> None:
+        self.restore_blocked[klass] = self.restore_blocked.get(klass, 0) + 1
 
 
 class AuditJournal:
@@ -193,6 +198,11 @@ class AuditJournal:
             except json.JSONDecodeError:
                 continue
             if not isinstance(record, dict):
+                continue
+            if record.get("restore_blocked"):
+                klass = str(record["restore_blocked"])
+                self.stats.add_blocked(klass)
+                self.stats.add_restore_blocked(klass)
                 continue
             self.stats.requests += 1
             self.stats.bytes += int(record.get("bytes") or 0)
@@ -257,6 +267,26 @@ class AuditJournal:
             path = self.directory / f"{today.isoformat()}.jsonl"
             append_line(path, json.dumps(record, ensure_ascii=False) + "\n")
 
+    def record_restore_block(
+        self, mode: str, klass: str, where: str = ""
+    ) -> None:
+        """Ответ отклонён при развороте: считаем как blocked, но не как новый запрос."""
+        with self._lock:
+            self.stats.add_blocked(klass)
+            self.stats.add_restore_blocked(klass)
+            if self.directory is None:
+                return
+            record = {
+                "v": RECORD_VERSION,
+                "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "mode": mode,
+                "restore_blocked": klass,
+            }
+            if where:
+                record["where"] = where
+            path = self.directory / f"{date.today().isoformat()}.jsonl"
+            append_line(path, json.dumps(record, ensure_ascii=False) + "\n")
+
     def snapshot(self) -> dict:
         with self._lock:
             stats = self.stats
@@ -268,4 +298,5 @@ class AuditJournal:
                 "masked": dict(sorted(stats.masked.items())),
                 "unique": dict(sorted(stats.unique.items())),
                 "blocked_classes": dict(sorted(stats.blocked_classes.items())),
+                "restore_blocked": dict(sorted(stats.restore_blocked.items())),
             }

@@ -180,8 +180,8 @@ class RedactionTests(unittest.TestCase):
         secret = "api_key=sk-live-" + "A" * 24  # gitleaks:allow
         masked, table = scan.mask_text(secret, policy, pseudonymizer)
         self.assertNotIn("sk-live", masked)
-        self.assertTrue(masked.startswith("[["))
-        self.assertIn("SA", masked)
+        self.assertTrue(masked.startswith("api_key="))
+        self.assertIn("[[SA_", masked)
         self.assertEqual(table, {})  # значение не должно попасть в таблицу разворота
 
     def test_person_is_restored(self) -> None:

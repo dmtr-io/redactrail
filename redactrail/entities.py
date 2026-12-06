@@ -188,6 +188,13 @@ _LOGIN_STOP = frozenset(
         "ts", "tsx", "html", "htm", "xml", "yaml", "yml", "log", "zip", "rar", "png",
         "jpg", "jpeg", "gif", "svg", "exe", "dll", "ini", "cfg", "toml", "lock",
         "com", "ru", "org", "net", "io", "dev", "local", "example", "test", "su",
+        # файлы и артефакты проектов — не логины
+        "form", "mdo", "mxlx", "bsl", "cmd", "jar", "prefs", "ps1", "app",
+        "admin", "proxy", "review", "verify", "zstd", "java", "php", "swift",
+        "sql", "lua", "tar", "raw", "parquet", "ipynb", "css",
+        # частые имена атрибутов и служебных полей в коде/JSON
+        "testcase", "status", "root", "path", "name", "value", "text", "key",
+        "payload", "error", "length", "mode", "start", "end", "kind", "where",
     }
 )
 
@@ -204,6 +211,7 @@ _CODE_PACKAGES = frozenset(
         "signal", "syscall", "unsafe", "cmplx", "big", "bits", "maps", "slices",
         "cmp", "iter", "structs", "require", "assert", "mock", "gomock", "suite",
         "xerrors", "zap", "logrus", "zerolog",
+        "unittest", "redactrail", "self", "sys", "pathlib", "typing",
     }
 )
 
@@ -253,14 +261,27 @@ _SECRET_TOKEN = _pattern(
 )
 
 _SECRET_ASSIGN_TOKEN = _pattern(
-    r"(?i)\b(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|"
-    r"client[_-]?secret|auth[_-]?token|token|secret)\b"
-    r"\s*[:=]\s*[\"']?[A-Za-z0-9\-_+/.]{12,}[\"']?"
+    r"(?i)(?<![a-z0-9_])[a-z0-9_.-]{0,40}?"
+    r"(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|"
+    r"client[_-]?secret|auth[_-]?key|auth[_-]?token|token|secret|"
+    r"password|passwd|pwd)"
+    r"\s*[:=]\s*[\"']?(?P<value>[A-Za-z0-9+/=_-]{8,})[\"']?"
 )
 
 _SECRET_ASSIGN_PASSWORD = _pattern(
     r"(?i)\b(?:password|passwd|pwd|пароль)\b\s*[:=]\s*[\"']?[^\s\"',;]{3,}[\"']?"
 )
+
+
+def _secret_assign_ok(value: str) -> bool:
+    """Не принимать за секрет обычное имя функции/переменной."""
+    if len(value) < 8:
+        return False
+    if value.isalpha() and len(value) < 16:
+        return False
+    if value.islower() and ("_" in value or "-" in value):
+        return False
+    return True
 
 # --- Двоичные и закодированные данные ------------------------------------
 
@@ -271,7 +292,8 @@ RULES: tuple[Rule, ...] = (
     Rule("private_key", _PRIVATE_KEY, precheck=("-----begin",)),
     Rule("secret_token", _SECRET_TOKEN, precheck=("akia", "asia", "ghp_", "github_pat_",
                                                   "xox", "sk_", "sk-", "aiza", "eyj", "bearer")),
-    Rule("secret_assign", _SECRET_ASSIGN_TOKEN, precheck=("key", "token", "secret")),
+    Rule("secret_assign", _SECRET_ASSIGN_TOKEN, _secret_assign_ok, group=1,
+         span="group", precheck=("key", "token", "secret", "pass")),
     Rule("secret_assign", _SECRET_ASSIGN_PASSWORD, precheck=("password", "passwd", "pwd", "пароль")),
     Rule("blob", _BLOB),
     Rule("user", _USER_PATH, group=1, span="group", precheck=("users", "/home/", "пользователи", "profiles", "/mnt/", "/var/", "/opt/", "/srv/", "/root/", "documents and settings")),
@@ -559,6 +581,17 @@ def find_entities(
     return unique
 
 
+def _is_list_item(text: str, start: int, end: int) -> bool:
+    """Строка-элемент списка (JSON/Python) — это конфигурация, а не гриф."""
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end < 0:
+        line_end = len(text)
+    line = text[line_start:line_end].strip().rstrip(",")
+    quote = line[:1]
+    return quote in ('"', "'") and len(line) >= 2 and line.endswith(quote)
+
+
 def marker_findings(
     text: str, patterns: Sequence[re.Pattern[str]] | None
 ) -> list[Finding]:
@@ -567,6 +600,7 @@ def marker_findings(
         return []
     findings: list[Finding] = []
     seen: set[tuple[int, int]] = set()
+    fences = _fence_ranges(text) if "```" in text else []
     for pattern in patterns:
         named = "m" in pattern.groupindex
         for match in pattern.finditer(text):
@@ -574,6 +608,8 @@ def marker_findings(
             if (start, end) in seen:
                 continue
             seen.add((start, end))
+            if _in_ranges(start, fences) or _is_list_item(text, start, end):
+                continue
             findings.append(Finding(start, end, "marker", text[start:end]))
     return findings
 

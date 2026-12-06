@@ -62,7 +62,13 @@ BLOCK_KEYS = frozenset({"private_key", "secret_token", "secret_assign", "marker"
 class BlockedRequest(Exception):
     """Запрос не должен уходить провайдеру."""
 
-    def __init__(self, klass: str, where: str, finding: Finding | None = None) -> None:
+    def __init__(
+        self,
+        klass: str,
+        where: str,
+        finding: Finding | None = None,
+        note: str = "",
+    ) -> None:
         self.klass = klass
         self.where = where
         self.finding = finding
@@ -70,6 +76,8 @@ class BlockedRequest(Exception):
         text = f"заблокировано: {klass} ({where})"
         if hint:
             text += f"; {hint}"
+        if note:
+            text += f"; {note}"
         super().__init__(text)
 
     def as_message(self) -> str:
@@ -483,7 +491,9 @@ class Sanitizer:
         if "input" in block:
             # Содержимое файла исходника — код: селекторы в нём не логины.
             code = True if _is_source_input(block["input"]) else None
-            block["input"] = self._input_value(block["input"], f"{where}.input", code=code)
+            block["input"] = self._input_value(
+                block["input"], f"{where}.input", code=code, block_redacted=True
+            )
         return block
 
     def _block_tool_result(self, block: dict, where: str) -> dict:
@@ -523,25 +533,55 @@ class Sanitizer:
 
     # --- значения -----------------------------------------------------
 
-    def _input_value(self, value: Any, where: str, code: bool | None = None, depth: int = 0) -> Any:
+    def _input_value(
+        self,
+        value: Any,
+        where: str,
+        code: bool | None = None,
+        depth: int = 0,
+        block_redacted: bool = False,
+    ) -> Any:
         if depth > MAX_INPUT_DEPTH:
             raise BlockedRequest("unknown_field", f"{where}: слишком глубокая вложенность")
         if isinstance(value, str):
-            return self._mask_text(value, where, code=code)
+            return self._mask_text(
+                value, where, code=code, block_redacted=block_redacted
+            )
         if isinstance(value, bool) or value is None:
             return value
         if isinstance(value, (int, float)):
             return self._mask_number(value, where)
         if isinstance(value, list):
-            return [self._input_value(item, where, code=code, depth=depth + 1) for item in value]
+            return [
+                self._input_value(
+                    item,
+                    where,
+                    code=code,
+                    depth=depth + 1,
+                    block_redacted=block_redacted,
+                )
+                for item in value
+            ]
         if isinstance(value, Mapping):
             return {
-                str(key): self._input_value(item, f"{where}.{key}", code=code, depth=depth + 1)
+                str(key): self._input_value(
+                    item,
+                    f"{where}.{key}",
+                    code=code,
+                    depth=depth + 1,
+                    block_redacted=block_redacted,
+                )
                 for key, item in value.items()
             }
         raise BlockedRequest("unknown_field", f"{where}: тип {type(value).__name__}")
 
-    def _mask_text(self, text: str, where: str, code: bool | None = None) -> str:
+    def _mask_text(
+        self,
+        text: str,
+        where: str,
+        code: bool | None = None,
+        block_redacted: bool = False,
+    ) -> str:
         self.text_chars += len(text)
         if code is None:
             code = self._tool_result_depth > 0 or scan.looks_like_code(text)
@@ -562,6 +602,25 @@ class Sanitizer:
                 self._notify(text, finding, where)
                 if self._strict:
                     raise BlockedRequest(finding.klass, where, finding)
+        if block_redacted:
+            redacted = [
+                finding
+                for finding in findings
+                if finding.klass in scan.REDACTED_CLASSES
+            ]
+            if redacted:
+                finding = redacted[0]
+                self._notify(text, finding, where)
+                if self._strict:
+                    raise BlockedRequest(
+                        finding.klass,
+                        where,
+                        finding,
+                        note=(
+                            "секрет уже в истории — начните новый чат "
+                            "или удалите его из контекста"
+                        ),
+                    )
         maskable = [f for f in findings if not self.policy.is_block(f.klass)]
         if not maskable:
             return text
@@ -834,3 +893,51 @@ def unresolved_in_tool_use_input(value: Any) -> bool:
     if isinstance(value, list):
         return any(unresolved_in_tool_use_input(item) for item in value)
     return False
+
+
+def _tokens_with_paths(
+    value: Any, path: str, out: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """Собрать неразвёрнутые токены с JSON-путями (значения не логируются)."""
+    if isinstance(value, str):
+        for match in _UNRESOLVED.finditer(value):
+            out.append((path, match.group(0)))
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            _tokens_with_paths(item, f"{path}.{key}" if path else str(key), out)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _tokens_with_paths(item, f"{path}[{index}]", out)
+    return out
+
+
+def unresolved_tool_use_details(
+    value: Any, path: str = ""
+) -> list[tuple[str, str]]:
+    """Неразвёрнутые токены в ``tool_use.input``: (JSON-путь, токен).
+
+    Тестовые файлы исключены, как и в `unresolved_in_tool_use_input`.
+    """
+    if isinstance(value, Mapping):
+        if value.get("type") == "tool_use":
+            input_value = value.get("input")
+            if isinstance(input_value, Mapping) and is_test_path(
+                _source_path(input_value)
+            ):
+                return []
+            base = f"{path}.input" if path else "input"
+            return _tokens_with_paths(input_value, base, [])
+        result: list[tuple[str, str]] = []
+        for key, item in value.items():
+            result.extend(
+                unresolved_tool_use_details(
+                    item, f"{path}.{key}" if path else str(key)
+                )
+            )
+        return result
+    if isinstance(value, list):
+        result = []
+        for index, item in enumerate(value):
+            result.extend(unresolved_tool_use_details(item, f"{path}[{index}]"))
+        return result
+    return []
