@@ -29,4 +29,5 @@
 - при необходимости строже — `extra_rules` с классом `user` (отдельное
   осознанное изменение с тестом).
 
-Связано: [ADR-0002](0002-code-aware-masking.md), [ADR-0003](0003-opt-in-strict-guards.md).
+Связано: [ADR-0002](0002-code-aware-masking.md), [ADR-0003](0003-opt-in-strict-guards.md),
+[ADR-0005](0005-pii-context-and-secrets.md).
