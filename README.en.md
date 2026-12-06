@@ -10,7 +10,7 @@ A local privacy proxy between **DeepSeek Harness** and the provider. It masks
 personal data, bank details and secrets in outbound requests and blocks request
 shapes it cannot parse. Standard library only.
 
-> **Status: 0.1.56, beta.** Scope: DeepSeek Harness only, Windows-first.
+> **Status: 0.1.57, beta.** Scope: DeepSeek Harness only, Windows-first.
 > This is not a DLP product and not a compliance guarantee.
 
 ## Installation (Windows)
@@ -52,7 +52,11 @@ keeps `policy.json`, `state/` and `audit/`; `-Purge` removes everything.
 - masks secrets (keys, tokens, passwords, PEM) and **never restores them**;
 - blocks unknown fields, block types, images, documents and oversized requests
   (fail closed);
-- restores pseudonyms in responses: text, `thinking` and `tool_use`;
+- restores pseudonyms in responses: text, `thinking` and `tool_use`; an
+  unresolved token in `tool_use.input` is always rejected (400 before the
+  provider, an SSE `error` in a stream; test files excepted), and redacted
+  classes are never restored: a secret in history blocks the turn until a new
+  chat. Rejections count in `blocked` and separately in `restore_blocked`;
 - caches detection results per text hash and policy fingerprint;
 - normalizes zero-width, bidi and full-width characters before detection;
 - ships an admin UI and a local-model audit that suggests rules for missed PII;
@@ -123,7 +127,7 @@ restart DSH.
 |---|---|
 | DSH stops answering | the proxy is down: `.\menu.ps1 -Action status`, `state\app.log`, `/health` |
 | 401 / "unauthorized" | `deepseek-account.inferenceOrigin` is missing or is not `http://127.0.0.1:8787` |
-| Proxy returns 502 | `restore.block_unresolved` is on and a `tool_use` value stayed pseudonymized: `docs/rules.md`, `audit\*.jsonl` |
+| Proxy returns 400 / `restore_error` | a `tool_use` still contains an unresolved token or a redacted class: remove the secret from history or start a new chat; see `restore_blocked` in `audit\*.jsonl` and `/stats` |
 | Proxy returns `blocked` with a class | a rule fired: `audit\*.jsonl` (`"blocked"`), admin UI log; relax only deliberately (`allow`, `extra_rules`) |
 | Traffic flows but `audit` does not grow | DSH was not restarted, or `baseURL` did not apply: re-read `cordis.patch.yml` |
 | The `redactrail` task exists but the proxy does not start | no Python 3.12+: `state\app.log`, `REDACTRAIL_PYTHON` |
@@ -152,8 +156,8 @@ Everything lives in `policy.json` (see [policy.example.json](policy.example.json
 (**Processes → Model endpoint** or `REDACTRAIL_REVIEW_URL`), localhost by
 default.
 
-`restore.block_unresolved: true` makes the proxy reject a response that still
-contains a pseudonym in `tool_use` (default: log only). `limits.request_chars` is
+`restore.block_unresolved: true` adds checks for a suspicious login or source
+content; the generic unresolved-`tool_use` rejection is always on. `limits.request_chars` is
 advisory by default; `limits.max_text_chars` is always a hard fail-closed cap, and
 `REDACTRAIL_ENFORCE_LIMITS=1` makes `request_chars` hard too.
 Transport timeouts: `REDACTRAIL_READ_TIMEOUT` (30 s), `REDACTRAIL_STREAM_TIMEOUT`

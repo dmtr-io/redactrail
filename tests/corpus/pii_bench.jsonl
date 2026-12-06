@@ -197,3 +197,8 @@
 {"id": "pii-0197", "kind": "bulk-log-29", "text": "Ошибка при чтении C:\\Users\\user29\\Documents\\file29.txt: владелец user29.", "entities": [{"value": "user29", "class": "user"}]}
 {"id": "pii-0198", "kind": "bulk-secret-29", "text": "Конфиг: token = sk-live-DDDDDDDDDDDDDDDDDDDDDDDD. Не коммитить.", "entities": [{"value": "token = sk-live-DDDDDDDDDDDDDDDDDDDDDDDD", "class": "secret_assign"}]}
 {"id": "pii-0199", "kind": "bulk-address-29", "text": "Доставка по адресу: ул. Лесная, д. 30, кв. 30.", "entities": [{"value": "ул. Лесная, д. 30, кв. 30", "class": "address"}]}
+{"id": "pii-0200", "kind": "precision-person-01", "text": "Ширина колонок: 80 символов. Причина неисправности: перегрев.", "entities": []}
+{"id": "pii-0201", "kind": "precision-person-02", "text": "Только проверка. Слева от входа. Истина не важна.", "entities": []}
+{"id": "pii-0202", "kind": "precision-number-01", "text": "Запись 2026-11-28 11:28:27 в журнале.", "entities": []}
+{"id": "pii-0203", "kind": "precision-number-02", "text": "Файл C:\\tmp\\1234567890123.log перенесён в архив.", "entities": []}
+{"id": "pii-0204", "kind": "precision-number-03", "text": "ИНН 771 234 567 1, ОГРН 1027700132195.", "entities": [{"value": "771 234 567 1", "class": "inn"}, {"value": "1027700132195", "class": "ogrn"}]}

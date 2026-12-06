@@ -264,6 +264,40 @@ def bulk_cases() -> list[tuple[str, str, list[tuple[str, str]]]]:
 
 CASES.extend(bulk_cases())
 
+FORMATTED_INN = f"{INN[:3]} {INN[3:6]} {INN[6:9]} {INN[9]}"
+
+#: Точность P1: нарицательные слова не должны становиться person, дата-время и
+#: хвост имени лога — реквизитами; форматированный реквизит с меткой остаётся.
+PRECISION_CASES: list[tuple[str, str, list[tuple[str, str]]]] = [
+    (
+        "precision-person-01",
+        "Ширина колонок: 80 символов. Причина неисправности: перегрев.",
+        [],
+    ),
+    (
+        "precision-person-02",
+        "Только проверка. Слева от входа. Истина не важна.",
+        [],
+    ),
+    (
+        "precision-number-01",
+        "Запись 2026-11-28 11:28:27 в журнале.",
+        [],
+    ),
+    (
+        "precision-number-02",
+        r"Файл C:\tmp\1234567890123.log перенесён в архив.",
+        [],
+    ),
+    (
+        "precision-number-03",
+        f"ИНН {FORMATTED_INN}, ОГРН {OGRN}.",
+        [("inn", FORMATTED_INN), ("ogrn", OGRN)],
+    ),
+]
+
+CASES.extend(PRECISION_CASES)
+
 
 def main() -> int:
     enable_utf8_output()
