@@ -72,6 +72,9 @@ class Rule:
     name: str
     pattern: re.Pattern[str]
     validator: Validator | None = None
+    #: Проверка по всему совпадению: нужна там, где смысл зависит от контекста
+    #: (`password = …`), а не только от значения.
+    match_validator: Callable[[re.Match[str]], bool] | None = None
     group: int = 0
     span: str = "match"
     precheck: tuple[str, ...] = ()
@@ -283,6 +286,46 @@ def _secret_assign_ok(value: str) -> bool:
         return False
     return True
 
+
+#: Правая часть присваивания — выражение кода: вызов, доступ к члену, индекс.
+#: Строковый литерал (`password = "s3cret"`) так не выглядит.
+_EXPRESSION_RHS = _pattern(r"[A-Za-z_$][A-Za-z0-9_$]*\s*[.\[(]")
+_ASSIGNMENT_SEPARATOR = _pattern(r"[:=]")
+
+
+def _expression_value(value: str) -> bool:
+    """Правая часть присваивания похожа на выражение кода, а не на значение."""
+    separator = _ASSIGNMENT_SEPARATOR.search(value)
+    if separator is None:
+        return False
+    right = value[separator.end():].strip().rstrip(".,;:!?…")
+    if len(right) >= 2 and right[0] in "\"'" and right[-1] == right[0]:
+        return False
+    if "(" in right or ")" in right:
+        return True
+    return _EXPRESSION_RHS.match(right) is not None
+
+
+def _expression_continues(match: re.Match[str]) -> bool:
+    """Выражение продолжается сразу за совпадением: `password = generatePassword(16)`."""
+    tail = match.string[match.end():match.end() + 1]
+    if tail in ("(", "["):
+        return True
+    if tail == ".":
+        following = match.string[match.end() + 1:match.end() + 2]
+        return bool(following) and (following.isalnum() or following in "_$")
+    return False
+
+
+def _assignment_value_ok(match: re.Match[str]) -> bool:
+    """Справа значение, а не выражение: `password = crypto.randomBytes(18)`.
+
+    Присваивание результата генератора секретом не является, а блокировка такой
+    строки в истории сессии делает чат неотправляемым: сообщение остаётся
+    в `messages` каждого следующего запроса.
+    """
+    return not _expression_value(match.group(0)) and not _expression_continues(match)
+
 # --- Двоичные и закодированные данные ------------------------------------
 
 _BLOB = _pattern(r"[A-Za-z0-9+/]{512,}+={0,2}")
@@ -293,8 +336,11 @@ RULES: tuple[Rule, ...] = (
     Rule("secret_token", _SECRET_TOKEN, precheck=("akia", "asia", "ghp_", "github_pat_",
                                                   "xox", "sk_", "sk-", "aiza", "eyj", "bearer")),
     Rule("secret_assign", _SECRET_ASSIGN_TOKEN, _secret_assign_ok, group=1,
-         span="group", precheck=("key", "token", "secret", "pass")),
-    Rule("secret_assign", _SECRET_ASSIGN_PASSWORD, precheck=("password", "passwd", "pwd", "пароль")),
+         span="group", precheck=("key", "token", "secret", "pass"),
+         match_validator=_assignment_value_ok),
+    Rule("secret_assign", _SECRET_ASSIGN_PASSWORD,
+         precheck=("password", "passwd", "pwd", "пароль"),
+         match_validator=_assignment_value_ok),
     Rule("blob", _BLOB),
     Rule("user", _USER_PATH, group=1, span="group", precheck=("users", "/home/", "пользователи", "profiles", "/mnt/", "/var/", "/opt/", "/srv/", "/root/", "documents and settings")),
     Rule("user", _LOGIN, _login_ok, group=1, span="group", precheck=(".",)),
@@ -582,6 +628,8 @@ def find_entities(
             if not value:
                 continue
             if rule.validator is not None and not rule.validator(value):
+                continue
+            if rule.match_validator is not None and not rule.match_validator(match):
                 continue
             if rule.span == "group":
                 start, end = match.span(rule.group)

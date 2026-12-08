@@ -354,6 +354,58 @@ class BlockingTests(unittest.TestCase):
         text = result.payload["messages"][0]["content"]
         self.assertNotIn("hunter2secret", text)
         self.assertIn("[[", text)
+
+    def test_generated_password_is_not_blocked(self) -> None:
+        instance = make_sanitizer()
+        code = "password = crypto.randomBytes(18).toString('base64url')"
+        result = instance.sanitize(payload(messages=[{"role": "user", "content": code}]))
+        self.assertEqual(result.payload["messages"][0]["content"], code)
+
+    def test_generated_password_in_tool_use_is_not_blocked(self) -> None:
+        instance = make_sanitizer()
+        code = "password = secrets.token_urlsafe(32)"
+        result = instance.sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write_file",
+                                "input": {"path": "setup.mjs", "content": code},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        block = result.payload["messages"][0]["content"][0]
+        self.assertEqual(block["input"]["content"], code)
+
+    def test_literal_secret_in_tool_use_is_blocked(self) -> None:
+        instance = make_sanitizer()
+        with self.assertRaises(BlockedRequest) as ctx:
+            instance.sanitize(
+                payload(
+                    messages=[
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "write_file",
+                                    "input": {"path": "setup.mjs", "content": "password = 'hunter2secret'"},
+                                }
+                            ],
+                        }
+                    ]
+                )
+            )
+        self.assertEqual(ctx.exception.klass, "secret_assign")
+
     def test_marker_is_masked(self) -> None:
         instance = make_sanitizer()
         result = instance.sanitize(payload(messages=[{"role": "user", "content": "пометка ДСП"}]))

@@ -170,6 +170,30 @@ class SecretTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn("secret_assign", classes(text))
 
+    def test_generated_password_is_not_secret(self) -> None:
+        samples = (
+            "password = crypto.randomBytes(18).toString('base64url')",
+            "password = secrets.token_urlsafe(32)",
+            "password = uuid.uuid4().hex",
+            "password = process.env.DB_PASSWORD",
+            "password = req.body.password",
+            "api_key = config123.password",
+        )
+        for text in samples:
+            with self.subTest(text=text):
+                self.assertNotIn("secret_assign", classes(text))
+
+    def test_assigned_literals_still_secret(self) -> None:
+        samples = (
+            'password = "s3cret-pass"',
+            "password: hunter2",
+            "Пароль: qwerty123.",
+            "api_key = 0123456789abcdef",
+        )
+        for text in samples:
+            with self.subTest(text=text):
+                self.assertIn("secret_assign", classes(text))
+
 
 class BlobTests(unittest.TestCase):
     def test_long_base64(self) -> None:

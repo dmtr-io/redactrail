@@ -202,3 +202,6 @@
 {"id": "pii-0202", "kind": "precision-number-01", "text": "Запись 2026-11-28 11:28:27 в журнале.", "entities": []}
 {"id": "pii-0203", "kind": "precision-number-02", "text": "Файл C:\\tmp\\1234567890123.log перенесён в архив.", "entities": []}
 {"id": "pii-0204", "kind": "precision-number-03", "text": "ИНН 771 234 567 1, ОГРН 1027700132195.", "entities": [{"value": "771 234 567 1", "class": "inn"}, {"value": "1027700132195", "class": "ogrn"}]}
+{"id": "pii-0205", "kind": "precision-secret-code-01", "text": "Скрипт wiki-setup: password = crypto.randomBytes(18).toString('base64url').", "entities": []}
+{"id": "pii-0206", "kind": "precision-secret-code-02", "text": "Конфиг: password = process.env.DB_PASSWORD и api_key = config123.password.", "entities": []}
+{"id": "pii-0207", "kind": "secret-02", "text": "Конфиг: password = \"s3cret-pass\".", "entities": [{"value": "password = \"s3cret-pass\"", "class": "secret_assign"}]}

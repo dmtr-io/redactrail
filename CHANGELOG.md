@@ -3,6 +3,17 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [Не выпущено]
+
+### Исправлено
+
+- `secret_assign` не считает секретом присваивание результата выражения:
+  `password = crypto.randomBytes(18).toString('base64url')`,
+  `password = process.env.DB_PASSWORD`, `api_key = config123.password`.
+  Строковый литерал (`password = "s3cret-pass"`) блокируется по-прежнему.
+  Причина: такая строка в истории сессии делала чат неотправляемым — блокировка
+  повторялась на каждом следующем запросе.
+
 ## [0.1.57] — 2026-12-07
 
 ### Добавлено
