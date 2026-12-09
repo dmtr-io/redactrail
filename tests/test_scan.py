@@ -198,11 +198,14 @@ class CodeContextTests(unittest.TestCase):
         self.assertNotIn("user", {f.klass for f in scan.detect(code, policy, code=True)})
 
     def test_code_flag_changes_cache_key(self) -> None:
+        # Результаты для `code` и прозы могут совпасть, но флаг обязан попадать
+        # в ключ кеша: иначе ответ для кода отдаётся на прозаический текст.
         policy = load_policy()
         text = "package p\n\nfunc f() { y := store.NewStore }"
         scan._CACHE.clear()
-        self.assertIn("user", {f.klass for f in scan.detect(text, policy)})
-        self.assertNotIn("user", {f.klass for f in scan.detect(text, policy, code=True)})
+        scan.detect(text, policy)
+        scan.detect(text, policy, code=True)
+        self.assertEqual({key[2] for key in scan._CACHE}, {False, True})
 
 
     def test_go_condition_is_code(self) -> None:

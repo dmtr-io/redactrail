@@ -757,6 +757,7 @@ def restore_json(
     *,
     text: bool = True,
     tool_use: bool = True,
+    marker: str | None = None,
 ) -> Any:
     """Развернуть токены в разобранном JSON с сохранением типов.
 
@@ -764,21 +765,28 @@ def restore_json(
     значение как есть — число остаётся числом. Если токен лишь часть строки
     (путь `[[USER_…]]/file.txt`), подставляется текстовое представление.
     ``text``/``tool_use`` — политика `restore`: выключенный раздел не трогаем.
+    ``marker`` — заменить оставшиеся (неразвёрнутые) токены пометкой.
     """
     if depth > MAX_INPUT_DEPTH:
         return value
     if not table:
-        return value
+        return mark_json(value, marker) if marker is not None else value
     if isinstance(value, str):
         if value in table and not value.startswith(_REDACTED_PREFIXES):
-            return table[value]
-        for token, original in table.items():
-            if token in value and not token.startswith(_REDACTED_PREFIXES):
-                value = value.replace(token, str(original))
+            original = table[value]
+            if not isinstance(original, str):
+                return original
+            value = original
+        else:
+            for token, original in table.items():
+                if token in value and not token.startswith(_REDACTED_PREFIXES):
+                    value = value.replace(token, str(original))
+        if marker is not None:
+            value = mark_unresolved(value, marker)
         return value
     if isinstance(value, list):
         return [
-            restore_json(item, table, depth + 1, text=text, tool_use=tool_use)
+            restore_json(item, table, depth + 1, text=text, tool_use=tool_use, marker=marker)
             for item in value
         ]
     if isinstance(value, Mapping):
@@ -788,13 +796,26 @@ def restore_json(
         if kind == "tool_use" and not tool_use:
             return value
         return {
-            key: restore_json(item, table, depth + 1, text=text, tool_use=tool_use)
+            key: restore_json(
+                item, table, depth + 1, text=text, tool_use=tool_use, marker=marker
+            )
             for key, item in value.items()
         }
     return value
 
 
 _UNRESOLVED = re.compile(r"\[\[[A-Z]+_[0-9A-F]{10}\]\]")
+
+#: Тот же псевдоним с потерянным символом: модель иногда переписывает токен
+#: короче на hex-цифру, и он уже не совпадает с таблицей запроса.
+_UNRESOLVED_LOOSE = re.compile(r"\[\[[A-Z]{1,4}_[0-9A-F]{6,12}\]\]")
+
+#: Публичный шаблон псевдонима (в том числе испорченного) для инструментов починки.
+UNRESOLVED_TOKEN_PATTERN = _UNRESOLVED_LOOSE
+
+#: Чем заменяется псевдоним, значение которого не удалось найти. В чат токен
+#: попадать не должен: модель начинает его копировать, и история отравляется.
+UNRESOLVED_MARKER = "[скрыто]"
 
 #: Ключи аргументов инструмента, где неразвёрнутый токен — это путь или имя файла.
 _PATH_KEYS = frozenset(
@@ -807,7 +828,34 @@ _PATH_KEYS = frozenset(
 
 def unresolved_tokens(text: str) -> int:
     """Сколько токенов осталось неразвёрнутыми: их значений не было в таблице."""
-    return len(_UNRESOLVED.findall(text))
+    return len(_UNRESOLVED_LOOSE.findall(text))
+
+
+def mark_unresolved(text: str, marker: str = UNRESOLVED_MARKER) -> str:
+    """Заменить неразвёрнутые токены пометкой."""
+    return _UNRESOLVED_LOOSE.sub(marker, text)
+
+
+def mark_json(value: Any, marker: str = UNRESOLVED_MARKER) -> Any:
+    """То же для разобранного JSON: помечаются все строки."""
+    if isinstance(value, str):
+        return mark_unresolved(value, marker)
+    if isinstance(value, Mapping):
+        return {key: mark_json(item, marker) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mark_json(item, marker) for item in value]
+    return value
+
+
+def has_redacted_tokens(value: Any) -> bool:
+    """Остались ли токены секретов: их значения не разворачиваются никогда."""
+    if isinstance(value, str):
+        return any(prefix in value for prefix in _REDACTED_PREFIXES)
+    if isinstance(value, Mapping):
+        return any(has_redacted_tokens(item) for item in value.values())
+    if isinstance(value, list):
+        return any(has_redacted_tokens(item) for item in value)
+    return False
 
 
 def unresolved_in_paths(value: Any) -> bool:
@@ -865,6 +913,20 @@ def has_unresolved_tool_use(value: Any) -> bool:
         return any(has_unresolved_tool_use(item) for item in value.values())
     if isinstance(value, list):
         return any(has_unresolved_tool_use(item) for item in value)
+    return False
+
+
+def unresolved_in_source_tool_use(value: Any) -> bool:
+    """То же по всему ответу: токен в содержимом файла-исходника любого `tool_use`."""
+    if isinstance(value, Mapping):
+        if value.get("type") == "tool_use":
+            input_value = value.get("input")
+            return isinstance(input_value, Mapping) and unresolved_in_source_content(
+                input_value
+            )
+        return any(unresolved_in_source_tool_use(item) for item in value.values())
+    if isinstance(value, list):
+        return any(unresolved_in_source_tool_use(item) for item in value)
     return False
 
 

@@ -134,7 +134,8 @@
   "restore": {
     "text": true,
     "tool_use": true,
-    "block_unresolved": false
+    "block_unresolved": false,
+    "unresolved": "marker"
   },
   "request": {
     "allowed_fields": [

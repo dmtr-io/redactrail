@@ -685,7 +685,7 @@ class UnresolvedTokenTests(ProxyTestCase):
             ],
         }
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
-        request = base_payload(messages=[{"role": "user", "content": "логин ivan.petrov"}])
+        request = base_payload(messages=[{"role": "user", "content": "логин: ivan.petrov"}])
         response = self.post_messages(request)
         self.assertEqual(response.status, 200)
 
@@ -702,7 +702,7 @@ class UnresolvedTokenTests(ProxyTestCase):
             ],
         }
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
-        request = base_payload(messages=[{"role": "user", "content": "логин ivan.petrov"}])
+        request = base_payload(messages=[{"role": "user", "content": "логин: ivan.petrov"}])
         response = self.post_to(self.strict_proxy(), request)
         self.assertEqual(response.status, 502)
         error = json.loads(response.read())["error"]
@@ -721,12 +721,13 @@ class UnresolvedTokenTests(ProxyTestCase):
             ],
         }
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
-        request = base_payload(messages=[{"role": "user", "content": "логин ivan.petrov"}])
+        request = base_payload(messages=[{"role": "user", "content": "логин: ivan.petrov"}])
         response = self.post_messages(request)
         self.assertEqual(response.status, 200)
         self.assertNotIn("{TOKEN}", response.read().decode("utf-8"))
 
-    def test_text_with_unresolved_token_is_passed(self) -> None:
+    def test_text_with_unresolved_token_is_marked(self) -> None:
+        # Токен без значения не показываем: модель начнёт его копировать.
         body = {
             "type": "message",
             "content": [{"type": "text", "text": "видел [[P_DEADBEEF00]] в логе"}],
@@ -734,10 +735,12 @@ class UnresolvedTokenTests(ProxyTestCase):
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
         response = self.post_messages(base_payload())
         self.assertEqual(response.status, 200)
-        self.assertIn("[[P_DEADBEEF00]]", response.read().decode("utf-8"))
+        text = response.read().decode("utf-8")
+        self.assertNotIn("[[P_DEADBEEF00]]", text)
+        self.assertIn("[скрыто]", text)
 
-    def test_tool_use_content_with_unresolved_token_is_blocked(self) -> None:
-        # 4B: заглушка в содержимом любого файла — отказ, а не тихая порча.
+    def test_tool_use_content_with_unresolved_token_is_marked(self) -> None:
+        # Содержимое документа: помечаем, но запись не рвём (иначе 502 по кругу).
         body = {
             "type": "message",
             "content": [
@@ -751,8 +754,27 @@ class UnresolvedTokenTests(ProxyTestCase):
         }
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
         response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 200)
+        text = response.read().decode("utf-8")
+        self.assertNotIn("[[P_DEADBEEF00]]", text)
+        self.assertIn("[скрыто]", text)
+
+    def test_tool_use_path_token_blocks(self) -> None:
+        # Путь — исключение: запись в несуществующий путь недопустима.
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write_file",
+                    "input": {"path": "notes/[[U_DEADBEEF00]]/x.md", "content": "ok"},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
         self.assertEqual(response.status, 502)
-        self.assertIn("неразвёрнутый токен", response.read().decode("utf-8"))
 
     def test_source_tool_use_token_is_blocked(self) -> None:
         # 4B: заглушка в .go-файле не отдаётся — файл получил бы токен.
@@ -786,6 +808,70 @@ class UnresolvedTokenTests(ProxyTestCase):
         self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
         response = self.post_to(self.strict_proxy(), base_payload())
         self.assertEqual(response.status, 502)
+
+    def test_stream_text_with_unknown_token_is_marked(self) -> None:
+        events = [
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "text", "text": ""},
+                },
+            ),
+            (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": "видел [[P_DEADBEEF00]] и всё"},
+                },
+            ),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        ]
+        payload = "".join(
+            f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events
+        ).encode("utf-8")
+        self.upstream.fixed_body = ("text/event-stream; charset=utf-8", payload)
+        response = self.post_messages(base_payload(stream=True))
+        text = response.read().decode("utf-8")
+        self.assertNotIn("event: error", text)
+        self.assertNotIn("[[P_DEADBEEF00]]", text)
+        self.assertIn("[скрыто]", text)
+
+    def test_stream_tool_use_content_token_is_marked(self) -> None:
+        # Содержимое документа: помечаем и отдаём событие, запись не рвётся.
+        events = [
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 1,
+                    "content_block": {"type": "tool_use", "id": "t", "name": "write_file", "input": {}},
+                },
+            ),
+            (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 1,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": "{\"path\": \"notes.md\", \"content\": \"x [[P_DEADBEEF00]]\"}",
+                    },
+                },
+            ),
+            ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+        ]
+        payload = "".join(
+            f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events
+        ).encode("utf-8")
+        self.upstream.fixed_body = ("text/event-stream; charset=utf-8", payload)
+        response = self.post_messages(base_payload(stream=True))
+        text = response.read().decode("utf-8")
+        self.assertNotIn("event: error", text)
+        self.assertNotIn("[[P_DEADBEEF00]]", text)
+        self.assertIn("[скрыто]", text)
 
     def test_stream_tool_use_token_blocks_by_default(self) -> None:
         events = [

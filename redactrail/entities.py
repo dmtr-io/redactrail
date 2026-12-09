@@ -484,7 +484,8 @@ def _in_comment(text: str, position: int) -> bool:
 
 
 _CREDENTIAL = re.compile(
-    r"(?i)\b(login|username|user|email|e-mail|account|password|passwd|pass|auth|token|credential)\b"
+    r"(?i)\b(login|username|user|email|e-mail|account|password|passwd|pass|auth|token|credential"
+    r"|логин|пользователь|учётка|учетка|аккаунт|пароль|почта)\b"
     r"[\"']?\s*(?:[:=]|\()"
 )
 
@@ -492,6 +493,17 @@ _CREDENTIAL = re.compile(
 #: берёт окно из пяти слов до сущности, а не всю строку: иначе любое `"user"`
 #: в строке делает логином соседний `finding.klass`.
 _CREDENTIAL_WINDOW = 5
+
+
+#: Кавычки вокруг значения: `"ivan.petrov"` — это значение, а не селектор кода.
+_QUOTE_CHARS = "\"'«»“”„"
+
+
+def _quoted_context(text: str, start: int, end: int) -> bool:
+    """Значение стоит в кавычках? Тогда это не имя API, а скорее логин."""
+    before = text[start - 1] if start else ""
+    after = text[end] if end < len(text) else ""
+    return bool((before and before in _QUOTE_CHARS) or (after and after in _QUOTE_CHARS))
 
 
 def _credential_context(text: str, start: int, end: int) -> bool:
@@ -635,14 +647,22 @@ def find_entities(
                 start, end = match.span(rule.group)
             else:
                 start, end = match.span(0)
-            if rule.name == "user" and (code or _in_ranges(start, fences)):
-                # V2: в коде логин маскируется только при явном контексте:
-                # путь, комментарий или слово-ключ (login/user/email/...).
+            if rule.name == "user":
+                # V3: точечный идентификатор (`ymaps.route`) — логин только при
+                # явном контексте: путь, комментарий или слово-ключ. Без контекста
+                # это код или имя API: замаскированный, он возвращается в ответ
+                # токеном и отравляет историю (чат «Геокодирование», 2026-12-09).
                 if _path_login(text, start) or _in_comment(text, start):
                     pass
                 elif _credential_context(text, start, end):
                     pass
-                elif "." in value:
+                elif _quoted_context(text, start, end) and not (
+                    code or _in_ranges(start, fences)
+                ):
+                    # Кавычки в прозе — признак значения (`"alice.ivanov"`);
+                    # в коде строка без слова-ключа остаётся кодом.
+                    pass
+                elif "." in value or code or _in_ranges(start, fences):
                     if stats is not None:
                         stats["user_skipped"] = stats.get("user_skipped", 0) + 1
                     if skips is not None:

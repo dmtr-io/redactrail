@@ -44,14 +44,18 @@ from .sanitizer import (
     BlockedRequest,
     BlockEvent,
     Sanitizer,
+    has_redacted_tokens,
     has_unresolved_tool_use,
     is_protected_source,
     login_tokens_outside,
+    mark_json,
+    mark_unresolved,
     restore_json,
     restore_tokens,
     suspicious_login_tokens,
     unresolved_in_paths,
     unresolved_in_source_content,
+    unresolved_in_source_tool_use,
     unresolved_tool_use_details,
     unresolved_tokens,
 )
@@ -62,6 +66,9 @@ DEFAULT_PORT = 8787
 STREAM_READ_TIMEOUT = float(os.environ.get("REDACTRAIL_STREAM_TIMEOUT", "60"))
 #: Предел накопления одного блока в стриме (символы), защита памяти.
 MAX_STREAM_BUFFER = int(os.environ.get("REDACTRAIL_STREAM_MAX_BUFFER", str(32 * 1024 * 1024)))
+#: Сколько символов хвоста держать, чтобы не разрезать псевдоним: префикс до
+#: четырёх символов, до 12 hex и скобки — испорченный токен тоже бывает длинным.
+TOKEN_HOLDBACK = 2 + 4 + 1 + 12 + 2
 #: Жёстко блокировать запрос сверх `limits.request_chars` (по умолчанию — только журнал).
 ENFORCE_LIMITS = os.environ.get("REDACTRAIL_ENFORCE_LIMITS") == "1"
 DEFAULT_UPSTREAM = "https://api.deepseek.com"
@@ -122,18 +129,26 @@ class SseRestorer:
         restore_text: bool = False,
         restore_tool_use: bool = True,
         block_unresolved: bool = False,
+        unresolved: str = "marker",
     ) -> None:
         self.table = table
         self.restore_text = restore_text
         self.restore_tool_use = restore_tool_use
         self.block_unresolved = block_unresolved
+        #: Что делать с токеном, значения которого нет в таблице запроса.
+        self.unresolved = unresolved
         self._buffering: set[int] = set()
         self._partial: dict[int, str] = {}
         self._text_buffers: dict[int, str] = {}
         #: Какой вид дельты отдавать для блока: текст или размышления.
         self._delta_kinds: dict[int, tuple[str, str]] = {}
-        #: Придерживаем столько символов, сколько может занять самый длинный токен.
-        self._holdback = max((len(token) for token in table), default=0) if restore_text else 0
+        #: Хвост на длину самого длинного возможного токена: иначе разрезанный
+        #: или испорченный псевдоним уйдёт в чат по частям.
+        self._holdback = (
+            max(TOKEN_HOLDBACK, max((len(token) for token in table), default=0))
+            if restore_text
+            else 0
+        )
         #: Неразвёрнутый токен в tool_use: поток обрывается понятной ошибкой.
         self.failed = False
         #: Где именно остался токен: (JSON-путь, токен) — для журнала и аудита.
@@ -218,6 +233,8 @@ class SseRestorer:
         self._text_buffers[index] = tail
         restored = restore_tokens(head, self.table)
         self.unresolved_text += unresolved_tokens(restored)
+        if self.unresolved == "marker":
+            restored = mark_unresolved(restored)
         if not restored:
             return []
         return [
@@ -240,6 +257,8 @@ class SseRestorer:
         frames: list[str] = []
         restored = restore_tokens(tail, self.table) if tail else ""
         self.unresolved_text += unresolved_tokens(restored)
+        if self.unresolved == "marker":
+            restored = mark_unresolved(restored)
         if restored:
             frames.append(
                 self._frame(
@@ -284,9 +303,13 @@ class SseRestorer:
                 {"type": "tool_use", "input": parsed}
             )
             if details:
-                self.failed = True
-                self.failed_details = details
-                return [self._error_frame()]
+                if self._must_block(parsed):
+                    self.failed = True
+                    self.failed_details = details
+                    return [self._error_frame()]
+                if self.unresolved == "marker":
+                    # Содержимое документа: помечаем токен, но запись не рвём.
+                    restored = json.dumps(mark_json(parsed), ensure_ascii=False)
 
         frames: list[str] = []
         if restored:
@@ -305,6 +328,18 @@ class SseRestorer:
             )
         frames.append(self._frame(event, data))
         return frames
+
+    def _must_block(self, parsed: Any) -> bool:
+        """Отказ по входам инструмента: путь, секрет или политика ``block``.
+
+        Содержимое документа помечается, а не блокируется: иначе ответ модели
+        циклически падает 502-й, а токен остаётся в её контексте.
+        """
+        if self.unresolved == "block" or self.block_unresolved:
+            return True
+        if unresolved_in_paths(parsed) or has_redacted_tokens(parsed):
+            return True
+        return unresolved_in_source_content(parsed)
 
     def _restore(self, raw: str) -> str:
         if not raw:
@@ -700,6 +735,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             restore_text=self.server.policy.restore.text,
             restore_tool_use=self.server.policy.restore.tool_use,
             block_unresolved=self.server.policy.restore.block_unresolved,
+            unresolved=self.server.policy.restore.unresolved,
         )
         try:
             response.fp.raw._sock.settimeout(STREAM_READ_TIMEOUT)  # type: ignore[attr-defined]
@@ -758,6 +794,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._send_bytes(response.status, content_type, body)
             return
         strict = self.server.policy.restore.block_unresolved
+        mode = self.server.policy.restore.unresolved
         restored = restore_json(
             parsed,
             table,
@@ -782,7 +819,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             if self.server.policy.restore.tool_use
             else []
         )
-        if details:
+        if details and (
+            strict
+            or mode == "block"
+            or unresolved_in_paths(restored)
+            or has_redacted_tokens(restored)
+            or unresolved_in_source_tool_use(restored)
+        ):
             self._record_restore_block("tool_use", details)
             self._send_blocked(
                 502,
@@ -802,6 +845,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 "из контекста или начните новый чат",
             )
             return
+        if mode == "marker" and leftover:
+            # Незачем оставлять псевдонимы в ответе: их значения уже не найти.
+            restored = mark_json(restored)
         self._send_json(200, restored, content_type=content_type)
 
     def _relay_error(self, response) -> None:

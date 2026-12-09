@@ -105,6 +105,11 @@ class Restore:
     #: Общая проверка неразвёрнутого ``tool_use`` выполняется всегда (fail-closed);
     #: этот флаг не отключает её.
     block_unresolved: bool = False
+    #: Токен, значения которого нет в таблице запроса: ``marker`` — заменить
+    #: пометкой, ``pass`` — отдать как есть, ``block`` — отказать 502-й.
+    #: Пути и секреты блокируются в любом режиме: запись в неверный путь и
+    #: утечка секрета недопустимы.
+    unresolved: str = "marker"
 
 
 #: Поля запроса Anthropic Messages, которые прокси умеет разбирать.
@@ -515,6 +520,7 @@ def _parse_restore(raw: Any) -> Restore:
     text = raw.get("text", Restore().text)
     tool_use = raw.get("tool_use", Restore().tool_use)
     block_unresolved = raw.get("block_unresolved", Restore().block_unresolved)
+    unresolved = raw.get("unresolved", Restore().unresolved)
     for name, value in (
         ("restore.text", text),
         ("restore.tool_use", tool_use),
@@ -522,7 +528,17 @@ def _parse_restore(raw: Any) -> Restore:
     ):
         if not isinstance(value, bool):
             raise ValueError(f"{name} должен быть true или false")
-    return Restore(text=text, tool_use=tool_use, block_unresolved=block_unresolved)
+    if unresolved not in ("marker", "pass", "block"):
+        raise ValueError('restore.unresolved должен быть "marker", "pass" или "block"')
+    if block_unresolved and "unresolved" not in raw:
+        # Старый ключ: прежнее строгое поведение — 502 на любой неразвёрнутый токен.
+        unresolved = "block"
+    return Restore(
+        text=text,
+        tool_use=tool_use,
+        block_unresolved=block_unresolved,
+        unresolved=unresolved,
+    )
 
 
 def _parse_request(raw: Any) -> RequestSchema:

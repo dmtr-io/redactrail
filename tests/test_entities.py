@@ -114,8 +114,10 @@ class UserPathTests(unittest.TestCase):
     def test_path_without_login_untouched(self) -> None:
         self.assertNotIn("user", classes(r"каталог C:\Program Files\Orca"))
 
-    def test_login_without_path(self) -> None:
-        self.assertEqual(values("Приняли на работу ivan.petrov, оклад", "user"), ["ivan.petrov"])
+    def test_dotted_login_in_prose_requires_context(self) -> None:
+        # V3: точечный идентификатор в прозе без слова-ключа — не логин.
+        self.assertEqual(values("Приняли на работу ivan.petrov, оклад", "user"), [])
+        self.assertEqual(values("логин: ivan.petrov, оклад", "user"), ["ivan.petrov"])
 
     def test_filename_is_not_login(self) -> None:
         self.assertEqual(values("отчёт report.docx лежит рядом", "user"), [])
@@ -240,9 +242,18 @@ class LoginTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn("user", classes(text))
 
-    def test_login_is_still_masked(self) -> None:
-        self.assertIn("user", classes("Ivan.Petrov"))
+    def test_login_is_masked_with_context(self) -> None:
         self.assertIn("user", classes("логин: Ivan.Petrov"))
+        self.assertNotIn("user", classes("Ivan.Petrov"))
+
+    def test_api_path_in_prose_is_not_login(self) -> None:
+        """Имя API в прозе — код, а не логин: иначе токен уходит в ответ модели."""
+        for text in (
+            "ymaps.route это какой сервис",
+            "`ymaps.route` в JS API 2.1 — маршрутизация",
+        ):
+            with self.subTest(text=text):
+                self.assertNotIn("user", classes(text))
 
 
 class CodeContextTests(unittest.TestCase):

@@ -145,7 +145,7 @@ class LoginStopListTests(unittest.TestCase):
         self.policy = load_policy()
 
     def test_file_names_are_not_logins(self) -> None:
-        findings = scan.detect("Form.form redactrail.proxy bob.smith", self.policy)
+        findings = scan.detect("login: Form.form redactrail.proxy bob.smith", self.policy)
         values = [f.value for f in findings if f.klass == "user"]
         self.assertEqual(values, ["bob.smith"])
 

@@ -92,6 +92,59 @@ def decompress_session(path: Path) -> bytes:
     )
 
 
+def compress_session(path: Path, data: bytes) -> None:
+    """Записать сессию в том же виде: JSONL как есть или zstd.
+
+    Нужен для починки истории: правку нельзя оставить несжатой, иначе DSH
+    перестанет читать файл. Zstd пишет Python 3.14+ или внешний `zstd`.
+    """
+    if path.suffix != ".zstd":
+        path.write_bytes(data)
+        return
+    try:  # Python 3.14+
+        from compression.zstd import ZstdFile  # type: ignore[import-not-found]
+    except ImportError:
+        ZstdFile = None  # type: ignore[assignment]
+    if ZstdFile is not None:
+        with ZstdFile(path, "wb") as handle:
+            handle.write(data)
+        return
+    import shutil
+    import subprocess
+
+    binary = shutil.which("zstd")
+    if binary:
+        result = subprocess.run(
+            [binary, "-q", "-f", "-o", str(path)],
+            input=data,
+            capture_output=True,
+            **hidden_kwargs(),
+        )
+        if result.returncode == 0:
+            return
+    interpreter = _python314()
+    if interpreter:
+        code = (
+            "import sys, compression.zstd as z;"
+            "open(sys.argv[1], 'wb').write(z.compress(sys.stdin.buffer.read()))"
+        )
+        try:
+            result = subprocess.run(
+                [*interpreter, "-c", code, str(path)],
+                input=data,
+                capture_output=True,
+                timeout=300,
+                **hidden_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            result = None
+        if result is not None and result.returncode == 0:
+            return
+    raise ReviewError(
+        "не записывается zstd-сессия: нужен Python 3.14+ (compression.zstd) или zstd в PATH"
+    )
+
+
 def session_lines(path: Path) -> list[str]:
     """Строки событий сессии без пустых: номер строки — единица курсора аудита."""
     data = decompress_session(path)

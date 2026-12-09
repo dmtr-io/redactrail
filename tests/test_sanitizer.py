@@ -778,5 +778,39 @@ class RestoreTableTests(unittest.TestCase):
         self.assertGreaterEqual(instance.text_chars, 6)
 
 
+class UnresolvedMarkerTests(unittest.TestCase):
+    """Токен без значения не должен попадать в чат: иначе модель его копирует."""
+
+    FULL = "[[" + "P_" + "ABCDEF1234" + "]]"
+    TRUNCATED = "[[" + "P_" + "ABCDEF123" + "]]"
+
+    def test_full_token_is_marked(self) -> None:
+        marked = sanitizer_module.mark_unresolved("видел " + self.FULL + " в логе")
+        self.assertEqual(marked, "видел [скрыто] в логе")
+
+    def test_truncated_token_is_marked(self) -> None:
+        marked = sanitizer_module.mark_unresolved("видел " + self.TRUNCATED + " в логе")
+        self.assertEqual(marked, "видел [скрыто] в логе")
+
+    def test_restore_json_marks_leftovers(self) -> None:
+        parsed = {"content": [{"type": "text", "text": "x " + self.FULL}]}
+        restored = sanitizer_module.restore_json(
+            parsed, {}, marker=sanitizer_module.UNRESOLVED_MARKER
+        )
+        self.assertEqual(
+            restored["content"][0]["text"], "x [скрыто]"
+        )
+
+    def test_known_token_is_restored_before_marking(self) -> None:
+        value = "alice.ivanov"
+        token = "[[" + "U_" + "ABCDEF1234" + "]]"
+        restored = sanitizer_module.restore_json(
+            {"text": "логин " + token},
+            {token: value},
+            marker=sanitizer_module.UNRESOLVED_MARKER,
+        )
+        self.assertEqual(restored["text"], "логин " + value)
+
+
 if __name__ == "__main__":
     unittest.main()

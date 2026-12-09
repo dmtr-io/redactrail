@@ -110,6 +110,25 @@ class PolicyBehaviourTests(unittest.TestCase):
         default = policy_from_dict({})
         self.assertFalse(default.restore.block_unresolved)
 
+    def test_unresolved_mode_parsed(self) -> None:
+        self.assertEqual(Policy().restore.unresolved, "marker")
+        passing = policy_from_dict({"restore": {"unresolved": "pass"}})
+        self.assertEqual(passing.restore.unresolved, "pass")
+        blocking = policy_from_dict({"restore": {"unresolved": "block"}})
+        self.assertEqual(blocking.restore.unresolved, "block")
+
+    def test_block_unresolved_implies_block_mode(self) -> None:
+        strict = policy_from_dict({"restore": {"block_unresolved": True}})
+        self.assertEqual(strict.restore.unresolved, "block")
+        explicit = policy_from_dict(
+            {"restore": {"block_unresolved": True, "unresolved": "marker"}}
+        )
+        self.assertEqual(explicit.restore.unresolved, "marker")
+
+    def test_unresolved_mode_rejects_unknown_value(self) -> None:
+        with self.assertRaises(ValueError):
+            policy_from_dict({"restore": {"unresolved": "delete"}})
+
 
 if __name__ == "__main__":
     unittest.main()
