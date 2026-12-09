@@ -5,3 +5,5 @@
 bf32221d3a397f50b204203c9b7ea5b22a849edf:tests/test_entities.py:gcp-api-key:150
 bf32221d3a397f50b204203c9b7ea5b22a849edf:tests/test_entities.py:jwt:151
 bf32221d3a397f50b204203c9b7ea5b22a849edf:tests/test_entities.py:generic-api-key:161
+3100da202943b7173e75d7d6f4544762d1c2042e:tests/test_entities.py:private-key:188
+1c771a803ffa269cc63612e069fb770632f218f2:tests/test_entities.py:generic-api-key:191
