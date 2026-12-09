@@ -190,7 +190,7 @@ class SecretTests(unittest.TestCase):
             'password = "s3cret-pass"',
             "password: hunter2",
             "Пароль: qwerty123.",
-            "api_key = 0123456789abcdef",
+            "api_key = 0123456789abcdef",  # gitleaks:allow
         )
         for text in samples:
             with self.subTest(text=text):
