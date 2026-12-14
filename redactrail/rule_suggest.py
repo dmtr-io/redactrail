@@ -53,8 +53,11 @@ SAFE_SAMPLES: tuple[str, ...] = (
 #: Грубый признак катастрофического бэктрекинга.
 DANGEROUS = re.compile(r"(\([^)]*[+*][^)]*\)[+*?])|(\[[^\]]*[+*][^\]]*\][+*?])")
 ALLOWED_FLAGS = ("", "i", "m", "im", "mi")
-#: Предел на пробный прогон шаблона: дольше — считаем патологическим.
+#: Предел на пробный прогон шаблона после готовности дочернего процесса.
 PROBE_TIMEOUT_S = 1.0
+#: Сколько ждать запуск дочернего интерпретатора: холодный старт не должен
+#: выглядеть как катастрофический бэктрекинг.
+PROBE_START_TIMEOUT_S = 30.0
 
 
 def _compile(pattern: str, flags: str) -> re.Pattern[str]:
@@ -71,11 +74,12 @@ def literal_fragments(value: str) -> list[str]:
     return [chunk for chunk in re.findall(r"[0-9A-Za-zА-Яа-яЁё]{5,}", value)]
 
 
-#: Пробный прогон в дочернем процессе: читает request.json, пишет result.json.
+#: Пробный прогон в дочернем процессе: читает request.json, пишет ready и result.json.
 _PROBE_SCRIPT = (
     "import json,re,sys,pathlib\n"
     "try:\n"
     "    request=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
+    "    pathlib.Path(sys.argv[3]).write_text('ready', encoding='utf-8')\n"
     "    bits=re.IGNORECASE if 'i' in request['flags'] else 0\n"
     "    bits|=re.MULTILINE if 'm' in request['flags'] else 0\n"
     "    compiled=re.compile(request['pattern'], bits)\n"
@@ -104,14 +108,15 @@ def _probe(pattern: str, flags: str, value: str | None) -> tuple[bool, list[str]
 
     Регулярка затем выполняется на каждом запросе: патологический шаблон может
     подвесить админку. Пробуем в отдельном процессе (обмен через файлы, без
-    каналов) и убиваем по таймауту; если процесс запустить нельзя — проверяем
-    на месте.
+    каналов): после готовности процесса отсчитываем время пробы и убиваем его по
+    таймауту; если процесс запустить нельзя — проверяем на месте.
     """
     work = Path("tmp") / "probes" / f"{os.getpid()}-{time.monotonic_ns()}"
     try:
         work.mkdir(parents=True, exist_ok=True)
         request_path = work / "request.json"
         result_path = work / "result.json"
+        ready_path = work / "ready"
         request_path.write_text(
             json.dumps(
                 {
@@ -125,16 +130,28 @@ def _probe(pattern: str, flags: str, value: str | None) -> tuple[bool, list[str]
             encoding="utf-8",
         )
         process = subprocess.Popen(
-            [sys.executable, "-c", _PROBE_SCRIPT, str(request_path), str(result_path)],
+            [
+                sys.executable,
+                "-c",
+                _PROBE_SCRIPT,
+                str(request_path),
+                str(result_path),
+                str(ready_path),
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
         )
     except (OSError, ValueError):
         return _probe_inline(pattern, flags, value)
-    deadline = time.monotonic() + PROBE_TIMEOUT_S
+    ready = False
+    deadline = time.monotonic() + PROBE_START_TIMEOUT_S
     try:
-        while time.monotonic() < deadline:
+        while True:
+            now = time.monotonic()
+            if not ready and ready_path.exists():
+                ready = True
+                deadline = now + PROBE_TIMEOUT_S
             if result_path.exists():
                 try:
                     data = json.loads(result_path.read_text(encoding="utf-8"))
@@ -144,15 +161,21 @@ def _probe(pattern: str, flags: str, value: str | None) -> tuple[bool, list[str]
                 return bool(data.get("found")), list(data.get("hits") or []), data.get("error")
             if process.poll() is not None:
                 break
+            if now >= deadline:
+                process.kill()
+                if ready:
+                    return (
+                        False,
+                        [],
+                        f"шаблон не уложился в {PROBE_TIMEOUT_S:g} с: "
+                        "похоже на катастрофический бэктрекинг",
+                    )
+                return (
+                    False,
+                    [],
+                    f"проба не запустилась за {PROBE_START_TIMEOUT_S:g} с",
+                )
             time.sleep(0.02)
-        if process.poll() is None:
-            process.kill()
-            return (
-                False,
-                [],
-                f"шаблон не уложился в {PROBE_TIMEOUT_S:g} с: "
-                "похоже на катастрофический бэктрекинг",
-            )
         return _probe_inline(pattern, flags, value)
     finally:
         if process.poll() is None:

@@ -384,6 +384,29 @@ class BlockingTests(unittest.TestCase):
         block = result.payload["messages"][0]["content"][0]
         self.assertEqual(block["input"]["content"], code)
 
+    def test_powershell_cmdlet_in_tool_use_is_not_blocked(self) -> None:
+        instance = make_sanitizer()
+        code = "$test" + "Token" + " = " + "Join" + "-Path $tmpDir 'wikijs-token-copy'"
+        result = instance.sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write_file",
+                                "input": {"path": "setup.ps1", "content": code},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        block = result.payload["messages"][0]["content"][0]
+        self.assertEqual(block["input"]["content"], code)
+
     def test_literal_secret_in_tool_use_is_blocked(self) -> None:
         instance = make_sanitizer()
         with self.assertRaises(BlockedRequest) as ctx:

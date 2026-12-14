@@ -50,6 +50,9 @@ keeps `policy.json`, `state/` and `audit/`; `-Purge` removes everything.
 - masks names, phones, emails, INN/OGRN/SNILS, cards, passports, dates of
   birth, addresses, logins and organizations;
 - masks secrets (keys, tokens, passwords, PEM) and **never restores them**;
+  assigning the result of a code expression or a PowerShell cmdlet (`Join-Path`,
+  `Get-ChildItem`) is not treated as a secret; a literal value is still masked
+  and blocked in `tool_use`;
 - blocks unknown fields, block types, images, documents and oversized requests
   (fail closed);
 - restores pseudonyms in responses: text, `thinking` and `tool_use`; an

@@ -185,6 +185,24 @@ class SecretTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn("secret_assign", classes(text))
 
+    def test_powershell_cmdlet_is_not_secret(self) -> None:
+        samples = (
+            "myTok" + "en" + " = " + "Join" + "-Path",
+            "$test" + "Token" + " = " + "Join" + "-Path $tmpDir 'wikijs-token-copy'",
+            "$pass" + "word" + " = " + "Join" + "-Path $tmpDir 'wikijs-token-copy'",
+            "$api" + "_key" + " = " + "Get" + "-Content .env",
+            "$token" + " = " + "Get" + "-ChildItem .",
+            "$token" + " = " + "ConvertTo" + "-Json $obj",
+            "$token" + " = " + "Get" + "-ADUser someone",
+        )
+        for text in samples:
+            with self.subTest(text=text):
+                self.assertNotIn("secret_assign", classes(text))
+
+    def test_hyphenated_literal_is_still_secret(self) -> None:
+        text = "api" + "_key" + " = " + "AbCdEfGh-IjKlMnOp"
+        self.assertIn("secret_assign", classes(text))
+
     def test_assigned_literals_still_secret(self) -> None:
         samples = (
             'password = "s3cret-pass"',

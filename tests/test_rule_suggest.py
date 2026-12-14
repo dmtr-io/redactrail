@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unittest
+from unittest import mock
 
 from redactrail import rule_suggest, scan
 from redactrail.policy import load_policy, policy_from_dict
@@ -71,6 +72,38 @@ class ValidationTests(unittest.TestCase):
             r"(a|aa)+b$", "", "a" * 40, self.policy, "user"
         )
         self.assertIn("уложился", reason or "")
+
+    def test_slow_interpreter_startup_is_not_catastrophic_backtracking(self) -> None:
+        slow_script = rule_suggest._PROBE_SCRIPT.replace(
+            "import json,re,sys,pathlib\n",
+            "import json,re,sys,pathlib,time\ntime.sleep(0.5)\n",
+            1,
+        )
+        with (
+            mock.patch.object(rule_suggest, "_PROBE_SCRIPT", slow_script),
+            mock.patch.object(rule_suggest, "PROBE_TIMEOUT_S", 0.2),
+        ):
+            reason = rule_suggest.validate_pattern(
+                GENERAL_PATTERN, "", VALUE, self.policy, "user"
+            )
+        self.assertIsNone(reason)
+
+    def test_startup_without_ready_signal_has_separate_timeout(self) -> None:
+        stalled_script = rule_suggest._PROBE_SCRIPT.replace(
+            "import json,re,sys,pathlib\n",
+            "import json,re,sys,pathlib,time\ntime.sleep(1.0)\n",
+            1,
+        )
+        with (
+            mock.patch.object(rule_suggest, "_PROBE_SCRIPT", stalled_script),
+            mock.patch.object(rule_suggest, "PROBE_TIMEOUT_S", 0.05),
+            mock.patch.object(rule_suggest, "PROBE_START_TIMEOUT_S", 0.15),
+        ):
+            reason = rule_suggest.validate_pattern(
+                GENERAL_PATTERN, "", VALUE, self.policy, "user"
+            )
+        self.assertIn("не запустилась", reason or "")
+        self.assertNotIn("уложился", reason or "")
 
 
 class ProposeTests(unittest.TestCase):

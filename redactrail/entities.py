@@ -289,6 +289,24 @@ def _secret_assign_ok(value: str) -> bool:
 
 #: Правая часть присваивания — выражение кода: вызов, доступ к члену, индекс.
 #: Строковый литерал (`password = "s3cret"`) так не выглядит.
+#: Утверждённые глаголы PowerShell и ходовые legacy-глаголы встроенных cmdlet.
+_POWERSHELL_VERBS = frozenset(
+    """
+    Add Approve Assert Backup Block Checkpoint Clear Close Compare Complete Compress
+    Confirm Connect Convert ConvertFrom ConvertTo Copy Debug Deny Disable Disconnect
+    Dismount Edit Enable Enter Exit Expand Export Find ForEach Format Get Grant Group
+    Hide Import Initialize Install Invoke Join Limit Lock Measure Merge Mount Move New
+    Open Optimize Out Ping Pop Protect Publish Push Read Receive Redo Register Remove
+    Rename Repair Request Reset Resize Resolve Restart Restore Resume Revoke Save Search
+    Select Send Set Show Skip Sort Split Start Step Stop Submit Suspend Switch Sync Tee
+    Test Trace Unblock Undo Uninstall Unlock Unprotect Unpublish Unregister Update Use
+    Wait Watch Where Write
+    """.split()
+)
+#: Команда PowerShell в правой части: `Join-Path`, `Get-ChildItem`, `ConvertTo-Json`.
+_POWERSHELL_CMDLET_RHS = _pattern(
+    r"([A-Z][a-z]+(?:[A-Z][a-z]+)*)-[A-Z][A-Za-z]*(?![A-Za-z0-9])"
+)
 _EXPRESSION_RHS = _pattern(r"[A-Za-z_$][A-Za-z0-9_$]*\s*[.\[(]")
 _ASSIGNMENT_SEPARATOR = _pattern(r"[:=]")
 
@@ -303,7 +321,10 @@ def _expression_value(value: str) -> bool:
         return False
     if "(" in right or ")" in right:
         return True
-    return _EXPRESSION_RHS.match(right) is not None
+    if _EXPRESSION_RHS.match(right) is not None:
+        return True
+    cmdlet = _POWERSHELL_CMDLET_RHS.match(right)
+    return cmdlet is not None and cmdlet.group(1) in _POWERSHELL_VERBS
 
 
 def _expression_continues(match: re.Match[str]) -> bool:
