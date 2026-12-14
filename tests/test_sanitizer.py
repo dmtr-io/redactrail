@@ -493,13 +493,43 @@ class BlockingTests(unittest.TestCase):
         self.assertNotEqual(out, patch)
         self.assertNotIn(secret, out)
 
-    def test_apply_patch_to_non_test_source_with_literal_secret_is_blocked(self) -> None:
+    def test_apply_patch_to_source_with_quoted_literal_secret_is_masked(self) -> None:
         secret = "Bearer " + "unit-http-bearer-0123456789"
         patch = (
             "*** Begin Patch\n"
             "*** Update File: mcp/src/http.ts\n"
             "@@\n"
             "+const header = '" + secret + "';\n"
+            "*** End Patch"
+        )
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "apply_patch",
+                                "input": {"input": patch},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["input"]
+        self.assertNotEqual(out, patch)
+        self.assertNotIn(secret, out)
+
+    def test_apply_patch_to_source_with_unquoted_secret_token_is_blocked(self) -> None:
+        secret = "Bearer " + "unit-http-bearer-0123456789"
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: mcp/src/http.ts\n"
+            "@@\n"
+            "+Authorization: " + secret + "\n"
             "*** End Patch"
         )
         with self.assertRaises(BlockedRequest) as ctx:
@@ -521,6 +551,152 @@ class BlockingTests(unittest.TestCase):
                 )
             )
         self.assertEqual(ctx.exception.klass, "secret_token")
+
+    def test_python_here_string_secret_example_is_masked_not_blocked(self) -> None:
+        example = "dbPass" + "word=hun" + "ter2hunter2"
+        command = "$code = @'\nprint(\"" + example + "\")\n'@\n$code | py -"
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "pwsh",
+                                "input": {"command": command},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["command"]
+        self.assertNotEqual(out, command)
+        self.assertNotIn("hunter2hunter2", out)
+
+    def test_single_quoted_url_apikey_example_is_masked_not_blocked(self) -> None:
+        key = "00000000-0000-0000-0000-000000000000"
+        content = (
+            "const urls = [\n"
+            "  'https://api-maps.yandex.ru/2.1/?lang=ru_RU&apikey=" + key + "',\n"
+            "];\n"
+        )
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write",
+                                "input": {"path": "tools/probe-yandex.mjs", "content": content},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["content"]
+        self.assertNotEqual(out, content)
+        self.assertNotIn(key, out)
+
+    def test_inline_js_wrong_bearer_in_pwsh_is_masked_not_blocked(self) -> None:
+        secret = "Bearer " + "definitely-wrong-0123456789"
+        command = (
+            "$code = @'\n"
+            "const badAuth = await fetch(base + '/mcp', { headers: { Authorization: '"
+            + secret + "' } });\n"
+            "'@; $code | node --input-type=module\n"
+        )
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "pwsh",
+                                "input": {"command": command},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["command"]
+        self.assertNotEqual(out, command)
+        self.assertNotIn(secret, out)
+
+    def test_real_bearer_in_pwsh_is_still_blocked(self) -> None:
+        secret = "Bearer " + "875d7f0a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789"
+        command = (
+            "$code = @'\n"
+            "const badAuth = await fetch(base + '/mcp', { headers: { Authorization: '"
+            + secret + "' } });\n"
+            "'@; $code | node --input-type=module\n"
+        )
+        with self.assertRaises(BlockedRequest) as ctx:
+            make_sanitizer().sanitize(
+                payload(
+                    messages=[
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "pwsh",
+                                    "input": {"command": command},
+                                }
+                            ],
+                        }
+                    ]
+                )
+            )
+        self.assertEqual(ctx.exception.klass, "secret_token")
+
+    def test_markdown_placeholder_bearer_with_ellipsis_is_not_secret(self) -> None:
+        text = "В тесте был синтетический литерал `Bearer unit-http-bearer-…` (34 символа)."
+        from redactrail import entities
+
+        found = [f for f in entities.find_entities(text) if f.klass == "secret_token"]
+        self.assertEqual(found, [])
+
+    def test_fenced_markdown_token_example_is_masked_not_blocked(self) -> None:
+        bot_token = "123" + "456789" + ":" + "ABCdefGHIjklMNOpqrSTUvwxYZ"
+        content = (
+            "```bash\n"
+            "cat >> ~/.hermes/.env <<'EOF'\n"
+            "TELEGRAM_BOT_TOKEN=" + bot_token + "\n"
+            "EOF\n"
+            "```\n"
+        )
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write",
+                                "input": {"path": "docs/hermes-agent.md", "content": content},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["content"]
+        self.assertNotEqual(out, content)
+        self.assertNotIn(bot_token, out)
 
     def test_quoted_assignment_example_in_tool_command_is_masked_not_blocked(self) -> None:
         example = "pass" + "word = '" + "AbCdEfGh-IjKlMnOp" + "'"

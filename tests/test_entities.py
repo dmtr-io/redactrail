@@ -248,6 +248,11 @@ class SecretTests(unittest.TestCase):
                 self.assertIn("secret_assign", classes(text))
 
 
+    def test_yaml_key_after_password_is_not_secret(self) -> None:
+        text = "  /api/v1/admin/users/{id}/reset-password:\n    post:\n      summary: x"
+        self.assertNotIn("secret_assign", classes(text))
+
+
 class BlobTests(unittest.TestCase):
     def test_long_base64(self) -> None:
         self.assertIn("blob", classes("data: " + "QUJD" * 200))

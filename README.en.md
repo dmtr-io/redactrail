@@ -53,19 +53,22 @@ keeps `policy.json`, `state/` and `audit/`; `-Purge` removes everything.
   assigning the result of a code expression, a PowerShell cmdlet (`Join-Path`,
   `Get-ChildItem`) or a bare constant reference in code (`WIKIJS_TOKEN:
   WIKI_TOKEN`) is not treated as a secret; a literal value is still masked and
-  blocked in `tool_use`. A password-like example inside a source string literal
-  is masked without blocking the edit;
+  blocked in `tool_use`. A secret-like example inside a string literal (`'…'`,
+  `"…"`, `` `…` ``), a command here-string or a fenced documentation block is
+  masked without blocking the edit; a token placeholder ending in `…` is not
+  treated as a token;
 - blocks unknown fields, block types, images, documents and oversized requests
   (fail closed);
 - restores pseudonyms in responses: text, `thinking` and `tool_use`; an
   unresolved token in `tool_use.input` is always rejected (400 before the
   provider, an SSE `error` in a stream; test files excepted), and redacted
   classes are never restored: a secret in history blocks the turn until a new
-  chat. Test files are excepted: their paths come from `path`/`file_path` or
-  from `apply_patch` headers (`*** Update/Add/Delete File`, `*** Move to`), so
-  token-like fixtures are masked or passed through without breaking the chat.
-  Mixed patches and non-test source edits still block. Rejections count in
-  `blocked` and separately in `restore_blocked`;
+  chat. Test files are excepted (paths come from `path`/`file_path` or
+  `apply_patch` headers: `*** Update/Add/Delete File`, `*** Move to`), as are
+  documentation and quoted/fenced examples: token-like fixtures are masked or
+  marked `[скрыто]` without breaking the chat. Mixed patches and real
+  unquoted secret assignments in non-test source still block. Rejections count
+  in `blocked` and separately in `restore_blocked`;
 - caches detection results per text hash and policy fingerprint;
 - normalizes zero-width, bidi and full-width characters before detection;
 - ships an admin UI and a local-model audit that suggests rules for missed PII;

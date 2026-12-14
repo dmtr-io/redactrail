@@ -671,6 +671,26 @@ class UnresolvedTokenTests(ProxyTestCase):
         response = self.post_messages(base_payload())
         self.assertEqual(response.status, 200)
 
+    def test_document_redacted_token_is_marked_not_blocked(self) -> None:
+        token = "[[" + "SA_" + "DEADBEEF00" + "]]"
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "write",
+                    "input": {"path": "docs/backlog/note.md", "content": "пример " + token},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 200)
+        text = response.read().decode("utf-8")
+        self.assertNotIn(token, text)
+        self.assertIn("[скрыто]", text)
+
     def test_apply_patch_test_file_token_is_allowed(self) -> None:
         token = "[[" + "SA_" + "DEADBEEF00" + "]]"
         patch = (

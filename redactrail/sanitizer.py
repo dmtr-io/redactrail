@@ -225,17 +225,71 @@ def is_protected_source(value: Any) -> bool:
     return _is_source_input(value) and not _is_test_input(value)
 
 
-def _quoted_assignment_example(text: str, finding: Finding, code: bool) -> bool:
-    """Присваивание внутри строкового литерала исходника — пример, а не секрет в коде.
+_ASSIGNMENT_KEY = re.compile(r"(?i)^(?:password|passwd|pwd|пароль)\b")
+_SYNTHETIC_TOKEN_MARKERS = (
+    "wrong", "test", "fake", "dummy", "example", "sample",
+    "placeholder", "invalid", "mock", "demo", "unit-",
+)
 
-    Такие находки маскируются, но не блокируют историю: иначе тестовая фикстура
-    или диагностический скрипт с примером пароля в кавычках делают чат неотправляемым.
+
+def _synthetic_secret_token(value: str) -> bool:
+    """Токен-заглушка с очевидной меткой (`wrong`, `test`, `unit-`, …)."""
+    low = value.casefold()
+    return any(marker in low for marker in _SYNTHETIC_TOKEN_MARKERS)
+
+
+def _quoted_span(text: str, position: int) -> tuple[int, int, str] | None:
+    """Границы строкового литерала на этой строке, внутри которого стоит позиция."""
+    line_start = text.rfind("\n", 0, position) + 1
+    line_end = text.find("\n", position)
+    if line_end == -1:
+        line_end = len(text)
+    quote = ""
+    opened = -1
+    escaped = False
+    index = line_start
+    while index < line_end:
+        char = text[index]
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                if opened < position < index:
+                    return opened, index, quote
+                quote = ""
+        elif char in ("'", '"', "`"):
+            quote = char
+            opened = index
+        index += 1
+    return None
+
+
+def _secret_example(text: str, finding: Finding) -> bool:
+    """Литерал-пример в кавычках или fenced-коде: маскируем, но не блокируем чат.
+
+    Настоящий секрет в присваивании вне кавычек (`api_key = "..."` в конфиге
+    или `$token='...'` в команде) по-прежнему блокируется. Если же ключ и
+    значение целиком лежат внутри строки (`"dbPassword=hunter2"`) или весь
+    фрагмент — пример в ```-блоке документации, это тестовая фикстура.
     """
-    return (
-        code
-        and finding.klass == "secret_assign"
-        and entities.inside_string(text, finding.start)
-    )
+    if finding.klass not in scan.REDACTED_CLASSES:
+        return False
+    if entities.inside_fence(text, finding.start):
+        return True
+    span = _quoted_span(text, finding.start)
+    if span is None:
+        return False
+    if finding.klass == "secret_token":
+        return _synthetic_secret_token(finding.value)
+    if finding.klass == "private_key":
+        return False
+    opened = span[0]
+    if _ASSIGNMENT_KEY.match(text[finding.start:finding.end]):
+        return True
+    between = text[opened + 1:finding.start]
+    return "=" in between or ":" in between
 
 
 def login_tokens_outside(value: Any) -> bool:
@@ -664,7 +718,7 @@ class Sanitizer:
                 finding
                 for finding in findings
                 if finding.klass in scan.REDACTED_CLASSES
-                and not _quoted_assignment_example(text, finding, code)
+                and not _secret_example(text, finding)
             ]
             if redacted:
                 finding = redacted[0]
@@ -922,20 +976,16 @@ def has_redacted_tokens(value: Any) -> bool:
 
 
 def has_redacted_tool_use_tokens(value: Any) -> bool:
-    """Токены redacted-классов вне тестовых файлов.
+    """Токены redacted-классов в защищённом исходнике (не тест и не документ).
 
-    В тестовом файле литерал вида `[[SA_...]]` — фикстура, а не заглушка
-    секрета: правка тестов не должна обрывать ответ модели.
+    В тестовом файле или документе литерал вида `[[SA_...]]` — пример, а не
+    заглушка секрета: правка тестов и документации не должна обрывать ответ.
     """
-    if isinstance(value, str):
-        return _contains_redacted(value)
     if isinstance(value, Mapping):
         if value.get("type") == "tool_use":
             input_value = value.get("input")
-            if isinstance(input_value, Mapping) and _is_test_input(input_value):
-                return False
-            return _contains_redacted(input_value)
-        if _is_test_input(value):
+            if isinstance(input_value, Mapping) and is_protected_source(input_value):
+                return _contains_redacted(input_value)
             return False
         return any(has_redacted_tool_use_tokens(item) for item in value.values())
     if isinstance(value, list):

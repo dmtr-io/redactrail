@@ -270,12 +270,18 @@ _SECRET_ASSIGN_TOKEN = _pattern(
     r"(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|"
     r"client[_-]?secret|auth[_-]?key|auth[_-]?token|token|secret|"
     r"password|passwd|pwd)"
-    r"\s*[:=]\s*[\"']?(?P<value>[A-Za-z0-9+/=_-]{8,})[\"']?"
+    r"[ \t]*[:=][ \t]*[\"']?(?P<value>[A-Za-z0-9+/=_-]{8,})[\"']?"
 )
 
 _SECRET_ASSIGN_PASSWORD = _pattern(
-    r"(?i)\b(?:password|passwd|pwd|пароль)\b\s*[:=]\s*[\"']?[^\s\"',;]{3,}[\"']?"
+    r"(?i)\b(?:password|passwd|pwd|пароль)\b[ \t]*[:=][ \t]*[\"']?[^\s\"',;]{3,}[\"']?"
 )
+
+
+def _secret_token_ok(match: re.Match[str], code: bool = False) -> bool:
+    """Не считать токеном начало placeholder-примера с многоточием."""
+    tail = match.string[match.end():match.end() + 3]
+    return not (tail.startswith("…") or tail.startswith("..."))
 
 
 def _secret_assign_ok(value: str) -> bool:
@@ -364,7 +370,8 @@ _BLOB = _pattern(r"[A-Za-z0-9+/]{512,}+={0,2}")
 RULES: tuple[Rule, ...] = (
     Rule("private_key", _PRIVATE_KEY, precheck=("-----begin",)),
     Rule("secret_token", _SECRET_TOKEN, precheck=("akia", "asia", "ghp_", "github_pat_",
-                                                  "xox", "sk_", "sk-", "aiza", "eyj", "bearer")),
+                                                  "xox", "sk_", "sk-", "aiza", "eyj", "bearer"),
+         context_validator=_secret_token_ok),
     Rule("secret_assign", _SECRET_ASSIGN_TOKEN, _secret_assign_ok, group=1,
          span="group", precheck=("key", "token", "secret", "pass"),
          context_validator=_assignment_value_ok),
@@ -641,6 +648,11 @@ def _in_ranges(position: int, ranges: Sequence[tuple[int, int]]) -> bool:
 def inside_string(text: str, position: int) -> bool:
     """Публичная обёртка: позиция внутри строкового литерала."""
     return _inside_string(text, position)
+
+
+def inside_fence(text: str, position: int) -> bool:
+    """Позиция внутри fenced-блока markdown: пример в документации."""
+    return _in_ranges(position, _fence_ranges(text))
 
 
 def find_entities(
