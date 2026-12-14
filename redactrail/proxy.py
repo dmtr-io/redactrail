@@ -44,7 +44,7 @@ from .sanitizer import (
     BlockedRequest,
     BlockEvent,
     Sanitizer,
-    has_redacted_tokens,
+    has_redacted_tool_use_tokens,
     has_unresolved_tool_use,
     is_protected_source,
     login_tokens_outside,
@@ -337,7 +337,7 @@ class SseRestorer:
         """
         if self.unresolved == "block" or self.block_unresolved:
             return True
-        if unresolved_in_paths(parsed) or has_redacted_tokens(parsed):
+        if unresolved_in_paths(parsed) or has_redacted_tool_use_tokens(parsed):
             return True
         return unresolved_in_source_content(parsed)
 
@@ -823,7 +823,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             strict
             or mode == "block"
             or unresolved_in_paths(restored)
-            or has_redacted_tokens(restored)
+            or has_redacted_tool_use_tokens(restored)
             or unresolved_in_source_tool_use(restored)
         ):
             self._record_restore_block("tool_use", details)

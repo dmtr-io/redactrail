@@ -140,6 +140,33 @@ class ToolUseBlockTests(unittest.TestCase):
         self.assertEqual(unresolved_tool_use_details(body), [])
 
 
+    def test_apply_patch_test_file_details_are_ignored(self) -> None:
+        token = "[[" + "SA_" + "ABCDEF1234" + "]]"
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: tests/test_example.py\n"
+            "@@\n"
+            "+value = \"" + token + "\"\n"
+            "*** End Patch"
+        )
+        body = {"type": "tool_use", "input": {"input": patch}}
+        self.assertEqual(unresolved_tool_use_details(body), [])
+
+    def test_apply_patch_non_test_file_token_is_reported(self) -> None:
+        token = "[[" + "SA_" + "ABCDEF1234" + "]]"
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: src/example.py\n"
+            "@@\n"
+            "+value = \"" + token + "\"\n"
+            "*** End Patch"
+        )
+        body = {"type": "tool_use", "input": {"input": patch}}
+        self.assertEqual(
+            unresolved_tool_use_details(body), [("input.input", token)]
+        )
+
+
 class LoginStopListTests(unittest.TestCase):
     def setUp(self) -> None:
         self.policy = load_policy()

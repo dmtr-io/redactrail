@@ -671,6 +671,54 @@ class UnresolvedTokenTests(ProxyTestCase):
         response = self.post_messages(base_payload())
         self.assertEqual(response.status, 200)
 
+    def test_apply_patch_test_file_token_is_allowed(self) -> None:
+        token = "[[" + "SA_" + "DEADBEEF00" + "]]"
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: tests/example_test.py\n"
+            "@@\n"
+            "+x = \"" + token + "\"\n"
+            "*** End Patch"
+        )
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "apply_patch",
+                    "input": {"input": patch},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 200)
+
+    def test_apply_patch_non_test_file_token_is_blocked(self) -> None:
+        token = "[[" + "SA_" + "DEADBEEF00" + "]]"
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: src/example.py\n"
+            "@@\n"
+            "+x = \"" + token + "\"\n"
+            "*** End Patch"
+        )
+        body = {
+            "type": "message",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "apply_patch",
+                    "input": {"input": patch},
+                }
+            ],
+        }
+        self.upstream.fixed_body = ("application/json", json.dumps(body).encode("utf-8"))
+        response = self.post_messages(base_payload())
+        self.assertEqual(response.status, 502)
+
     def test_login_token_outside_strings_is_warned_by_default(self) -> None:
         # По умолчанию — предупреждение в журнал; блокировка только в strict-политике.
         body = {
@@ -872,6 +920,50 @@ class UnresolvedTokenTests(ProxyTestCase):
         self.assertNotIn("event: error", text)
         self.assertNotIn("[[P_DEADBEEF00]]", text)
         self.assertIn("[скрыто]", text)
+
+    def test_stream_apply_patch_test_file_token_is_allowed(self) -> None:
+        token = "[[" + "SA_" + "DEADBEEF00" + "]]"
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: tests/example_test.py\n"
+            "@@\n"
+            "+x = \"" + token + "\"\n"
+            "*** End Patch"
+        )
+        events = [
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 1,
+                    "content_block": {
+                        "type": "tool_use",
+                        "id": "t",
+                        "name": "apply_patch",
+                        "input": {},
+                    },
+                },
+            ),
+            (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 1,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": json.dumps({"input": patch}, ensure_ascii=False),
+                    },
+                },
+            ),
+            ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+        ]
+        payload = "".join(
+            f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events
+        ).encode("utf-8")
+        self.upstream.fixed_body = ("text/event-stream; charset=utf-8", payload)
+        response = self.post_messages(base_payload(stream=True))
+        text = response.read().decode("utf-8")
+        self.assertNotIn("event: error", text)
 
     def test_stream_tool_use_token_blocks_by_default(self) -> None:
         events = [

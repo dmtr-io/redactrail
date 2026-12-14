@@ -75,6 +75,8 @@ class Rule:
     #: Проверка по всему совпадению: нужна там, где смысл зависит от контекста
     #: (`password = …`), а не только от значения.
     match_validator: Callable[[re.Match[str]], bool] | None = None
+    #: Проверка с учётом режима текста: второй аргумент — признак исходника.
+    context_validator: Callable[[re.Match[str], bool], bool] | None = None
     group: int = 0
     span: str = "match"
     precheck: tuple[str, ...] = ()
@@ -309,9 +311,11 @@ _POWERSHELL_CMDLET_RHS = _pattern(
 )
 _EXPRESSION_RHS = _pattern(r"[A-Za-z_$][A-Za-z0-9_$]*\s*[.\[(]")
 _ASSIGNMENT_SEPARATOR = _pattern(r"[:=]")
+#: Верхнерегистровое имя константы: буквы и подчёркивания, без цифр и дефисов.
+_CONSTANT_REFERENCE = _pattern(r"[A-Z][A-Z]*(?:_[A-Z]+)+")
 
 
-def _expression_value(value: str) -> bool:
+def _expression_value(value: str, code: bool = False) -> bool:
     """Правая часть присваивания похожа на выражение кода, а не на значение."""
     separator = _ASSIGNMENT_SEPARATOR.search(value)
     if separator is None:
@@ -322,6 +326,10 @@ def _expression_value(value: str) -> bool:
     if "(" in right or ")" in right:
         return True
     if _EXPRESSION_RHS.match(right) is not None:
+        return True
+    if _CONSTANT_REFERENCE.fullmatch(right) and (
+        code or separator.group(0) == ":"
+    ):
         return True
     cmdlet = _POWERSHELL_CMDLET_RHS.match(right)
     return cmdlet is not None and cmdlet.group(1) in _POWERSHELL_VERBS
@@ -338,14 +346,15 @@ def _expression_continues(match: re.Match[str]) -> bool:
     return False
 
 
-def _assignment_value_ok(match: re.Match[str]) -> bool:
+def _assignment_value_ok(match: re.Match[str], code: bool = False) -> bool:
     """Справа значение, а не выражение: `password = crypto.randomBytes(18)`.
 
     Присваивание результата генератора секретом не является, а блокировка такой
     строки в истории сессии делает чат неотправляемым: сообщение остаётся
-    в `messages` каждого следующего запроса.
+    в `messages` каждого следующего запроса. В исходнике голая ссылка на
+    константу — тоже выражение, а не литерал секрета.
     """
-    return not _expression_value(match.group(0)) and not _expression_continues(match)
+    return not _expression_value(match.group(0), code) and not _expression_continues(match)
 
 # --- Двоичные и закодированные данные ------------------------------------
 
@@ -358,10 +367,10 @@ RULES: tuple[Rule, ...] = (
                                                   "xox", "sk_", "sk-", "aiza", "eyj", "bearer")),
     Rule("secret_assign", _SECRET_ASSIGN_TOKEN, _secret_assign_ok, group=1,
          span="group", precheck=("key", "token", "secret", "pass"),
-         match_validator=_assignment_value_ok),
+         context_validator=_assignment_value_ok),
     Rule("secret_assign", _SECRET_ASSIGN_PASSWORD,
          precheck=("password", "passwd", "pwd", "пароль"),
-         match_validator=_assignment_value_ok),
+         context_validator=_assignment_value_ok),
     Rule("blob", _BLOB),
     Rule("user", _USER_PATH, group=1, span="group", precheck=("users", "/home/", "пользователи", "profiles", "/mnt/", "/var/", "/opt/", "/srv/", "/root/", "documents and settings")),
     Rule("user", _LOGIN, _login_ok, group=1, span="group", precheck=(".",)),
@@ -663,6 +672,8 @@ def find_entities(
             if rule.validator is not None and not rule.validator(value):
                 continue
             if rule.match_validator is not None and not rule.match_validator(match):
+                continue
+            if rule.context_validator is not None and not rule.context_validator(match, code):
                 continue
             if rule.span == "group":
                 start, end = match.span(rule.group)

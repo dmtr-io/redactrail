@@ -429,6 +429,170 @@ class BlockingTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.klass, "secret_assign")
 
+    def test_module_source_and_test_paths_are_recognized(self) -> None:
+        for path in ("src/config.mjs", "src/config.cjs", "src/config.mts", "src/config.cts"):
+            with self.subTest(path=path):
+                self.assertTrue(sanitizer_module.is_source_input({"path": path}))
+        for path in ("mcp/test/http.test.mjs", "src/foo.spec.cjs", "src/foo.test.ts"):
+            with self.subTest(path=path):
+                self.assertTrue(sanitizer_module.is_test_path(path))
+        self.assertFalse(sanitizer_module.is_test_path("mcp/helper.mjs"))
+
+    def test_test_file_literal_secret_is_masked_not_blocked(self) -> None:
+        secret = "Bearer " + "unit-http-bearer-0123456789"
+        code = "assert.equal(header, '" + secret + "');\n"
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write",
+                                "input": {"path": "mcp/test/setup.test.mjs", "content": code},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["content"]
+        self.assertNotEqual(out, code)
+        self.assertNotIn(secret, out)
+        self.assertIn("[[TK_", out)
+
+    def test_apply_patch_to_test_file_with_literal_secret_is_masked(self) -> None:
+        secret = "Bearer " + "unit-http-bearer-0123456789"
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: mcp/test/setup.test.mjs\n"
+            "@@\n"
+            "+const header = '" + secret + "';\n"
+            "*** End Patch"
+        )
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "apply_patch",
+                                "input": {"input": patch},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["input"]
+        self.assertNotEqual(out, patch)
+        self.assertNotIn(secret, out)
+
+    def test_apply_patch_to_non_test_source_with_literal_secret_is_blocked(self) -> None:
+        secret = "Bearer " + "unit-http-bearer-0123456789"
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: mcp/src/http.ts\n"
+            "@@\n"
+            "+const header = '" + secret + "';\n"
+            "*** End Patch"
+        )
+        with self.assertRaises(BlockedRequest) as ctx:
+            make_sanitizer().sanitize(
+                payload(
+                    messages=[
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "apply_patch",
+                                    "input": {"input": patch},
+                                }
+                            ],
+                        }
+                    ]
+                )
+            )
+        self.assertEqual(ctx.exception.klass, "secret_token")
+
+    def test_quoted_assignment_example_in_tool_command_is_masked_not_blocked(self) -> None:
+        example = "pass" + "word = '" + "AbCdEfGh-IjKlMnOp" + "'"
+        command = 'print("' + example + '")\nreturn 0'
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "pwsh",
+                                "input": {"command": command},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["command"]
+        self.assertNotEqual(out, command)
+        self.assertNotIn("AbCdEfGh-IjKlMnOp", out)
+        self.assertIn("[[SA_", out)
+
+    def test_quoted_assignment_example_in_source_is_masked_not_blocked(self) -> None:
+        example = "pass" + "word = '" + "AbCdEfGh-IjKlMnOp" + "'"
+        content = 'const hint = "' + example + '";\n'
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write",
+                                "input": {"path": "src/example.mjs", "content": content},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["content"]
+        self.assertNotEqual(out, content)
+        self.assertNotIn("AbCdEfGh-IjKlMnOp", out)
+
+    def test_unquoted_assignment_in_tool_command_is_blocked(self) -> None:
+        command = "export api_" + "token=" + "AbCdEfGh-IjKlMnOp"
+        with self.assertRaises(BlockedRequest) as ctx:
+            make_sanitizer().sanitize(
+                payload(
+                    messages=[
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "pwsh",
+                                    "input": {"command": command},
+                                }
+                            ],
+                        }
+                    ]
+                )
+            )
+        self.assertEqual(ctx.exception.klass, "secret_assign")
+
     def test_marker_is_masked(self) -> None:
         instance = make_sanitizer()
         result = instance.sanitize(payload(messages=[{"role": "user", "content": "пометка ДСП"}]))

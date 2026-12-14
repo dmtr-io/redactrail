@@ -199,6 +199,39 @@ class SecretTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn("secret_assign", classes(text))
 
+    def test_constant_reference_in_code_is_not_secret(self) -> None:
+        key = "WIKIJS_" + "TOKEN"
+        value = "WIKI_" + "TOKEN"
+        samples = (
+            (key + ": " + value + ",", True),
+            (key + " = " + value + ",", True),
+            (key + ": " + value + ",", False),
+        )
+        for text, code in samples:
+            with self.subTest(text=text[:12], code=code):
+                found = [
+                    finding
+                    for finding in entities.find_entities(text, code=code)
+                    if finding.klass == "secret_assign"
+                ]
+                self.assertEqual(found, [])
+
+    def test_constant_literal_in_config_and_quotes_is_still_secret(self) -> None:
+        key = "WIKIJS_" + "TOKEN"
+        value = "WIKI_" + "TOKEN"
+        samples = (
+            (key + "=" + value, False),
+            (key + ": '" + value + "'", True),
+        )
+        for text, code in samples:
+            with self.subTest(text=text[:12], code=code):
+                found = [
+                    finding
+                    for finding in entities.find_entities(text, code=code)
+                    if finding.klass == "secret_assign"
+                ]
+                self.assertEqual(len(found), 1)
+
     def test_hyphenated_literal_is_still_secret(self) -> None:
         text = "api" + "_key" + " = " + "AbCdEfGh-IjKlMnOp"
         self.assertIn("secret_assign", classes(text))

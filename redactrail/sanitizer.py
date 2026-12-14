@@ -135,20 +135,47 @@ class SanitizeResult:
 
 #: Расширения исходников: содержимое такого tool_use — код, а не проза.
 _CODE_SUFFIXES = (
-    ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".java", ".cs", ".rs", ".c", ".h",
+    ".go", ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+    ".java", ".cs", ".rs", ".c", ".h",
     ".cpp", ".hpp", ".rb", ".php", ".kt", ".swift", ".sql", ".sh", ".ps1", ".lua",
 )
+
+#: Заголовки файлов в аргументе `apply_patch`: отдельного поля `path` у него нет.
+_PATCH_FILE = re.compile(
+    r"^\*\*\* (?:Update|Add|Delete) File: ([^\r\n]+?)\s*$", re.MULTILINE
+)
+_PATCH_MOVE = re.compile(r"^\*\*\* Move to: ([^\r\n]+?)\s*$", re.MULTILINE)
+
+
+def _patch_paths(text: str) -> tuple[str, ...]:
+    """Пути, которые меняет `apply_patch`, из заголовков его текста."""
+    if "*** Begin Patch" not in text:
+        return ()
+    paths = [match.group(1).strip() for match in _PATCH_FILE.finditer(text)]
+    paths += [match.group(1).strip() for match in _PATCH_MOVE.finditer(text)]
+    return tuple(path for path in paths if path)
+
+
+def _tool_paths(value: Any) -> tuple[str, ...]:
+    """Все пути файлов, которых касается `tool_use.input`."""
+    if not isinstance(value, Mapping):
+        return ()
+    paths: list[str] = []
+    for key in ("path", "file_path", "filename", "file"):
+        page = value.get(key)
+        if isinstance(page, str) and page:
+            paths.append(page)
+    if paths:
+        return tuple(paths)
+    patch = value.get("input")
+    if isinstance(patch, str):
+        return _patch_paths(patch)
+    return ()
 
 
 def _is_source_input(value: Any) -> bool:
     """В tool_use есть путь к файлу исходника — содержимое маскируем как код."""
-    if not isinstance(value, Mapping):
-        return False
-    for key in ("path", "file_path", "filename", "file"):
-        page = value.get(key)
-        if isinstance(page, str) and page.casefold().endswith(_CODE_SUFFIXES):
-            return True
-    return False
+    return any(path.casefold().endswith(_CODE_SUFFIXES) for path in _tool_paths(value))
 
 
 #: Токен логина в тексте ответа: короткий `U` и старый `USER` (совместимость).
@@ -161,12 +188,8 @@ def is_source_input(value: Any) -> bool:
 
 
 def _source_path(value: Any) -> str:
-    if isinstance(value, Mapping):
-        for key in ("path", "file_path", "filename", "file"):
-            page = value.get(key)
-            if isinstance(page, str) and page:
-                return page
-    return ""
+    paths = _tool_paths(value)
+    return paths[0] if paths else ""
 
 
 def is_test_path(path: str) -> bool:
@@ -180,12 +203,39 @@ def is_test_path(path: str) -> bool:
         or name.endswith("_test.go")
         or name.endswith("_test.py")
         or name.endswith("_test.rs")
+        or name.endswith(
+            (
+                ".test.js", ".test.jsx", ".test.mjs", ".test.cjs",
+                ".test.ts", ".test.tsx", ".test.mts", ".test.cts",
+                ".spec.js", ".spec.jsx", ".spec.mjs", ".spec.cjs",
+                ".spec.ts", ".spec.tsx", ".spec.mts", ".spec.cts",
+            )
+        )
     )
+
+
+def _is_test_input(value: Any) -> bool:
+    """Все затрагиваемые файлы — тесты: только тогда действуют поблажки."""
+    paths = _tool_paths(value)
+    return bool(paths) and all(is_test_path(path) for path in paths)
 
 
 def is_protected_source(value: Any) -> bool:
     """Файл-исходник, где заглушка вне строки — порча кода (не тест)."""
-    return _is_source_input(value) and not is_test_path(_source_path(value))
+    return _is_source_input(value) and not _is_test_input(value)
+
+
+def _quoted_assignment_example(text: str, finding: Finding, code: bool) -> bool:
+    """Присваивание внутри строкового литерала исходника — пример, а не секрет в коде.
+
+    Такие находки маскируются, но не блокируют историю: иначе тестовая фикстура
+    или диагностический скрипт с примером пароля в кавычках делают чат неотправляемым.
+    """
+    return (
+        code
+        and finding.klass == "secret_assign"
+        and entities.inside_string(text, finding.start)
+    )
 
 
 def login_tokens_outside(value: Any) -> bool:
@@ -490,9 +540,16 @@ class Sanitizer:
             block["name"] = self._identifier(block["name"], f"{where}.name")
         if "input" in block:
             # Содержимое файла исходника — код: селекторы в нём не логины.
-            code = True if _is_source_input(block["input"]) else None
+            input_value = block["input"]
+            code = True if _is_source_input(input_value) else None
+            # В тестовых файлах литералы-примеры секретов допустимы: в исходящем
+            # запросе маскируем их, но не блокируем чат из-за истории tool_use.
+            block_redacted = not _is_test_input(input_value)
             block["input"] = self._input_value(
-                block["input"], f"{where}.input", code=code, block_redacted=True
+                input_value,
+                f"{where}.input",
+                code=code,
+                block_redacted=block_redacted,
             )
         return block
 
@@ -607,6 +664,7 @@ class Sanitizer:
                 finding
                 for finding in findings
                 if finding.klass in scan.REDACTED_CLASSES
+                and not _quoted_assignment_example(text, finding, code)
             ]
             if redacted:
                 finding = redacted[0]
@@ -847,14 +905,41 @@ def mark_json(value: Any, marker: str = UNRESOLVED_MARKER) -> Any:
     return value
 
 
-def has_redacted_tokens(value: Any) -> bool:
-    """Остались ли токены секретов: их значения не разворачиваются никогда."""
+def _contains_redacted(value: Any) -> bool:
+    """Есть ли в значении токен redacted-класса."""
     if isinstance(value, str):
         return any(prefix in value for prefix in _REDACTED_PREFIXES)
     if isinstance(value, Mapping):
-        return any(has_redacted_tokens(item) for item in value.values())
+        return any(_contains_redacted(item) for item in value.values())
     if isinstance(value, list):
-        return any(has_redacted_tokens(item) for item in value)
+        return any(_contains_redacted(item) for item in value)
+    return False
+
+
+def has_redacted_tokens(value: Any) -> bool:
+    """Остались ли токены секретов: их значения не разворачиваются никогда."""
+    return _contains_redacted(value)
+
+
+def has_redacted_tool_use_tokens(value: Any) -> bool:
+    """Токены redacted-классов вне тестовых файлов.
+
+    В тестовом файле литерал вида `[[SA_...]]` — фикстура, а не заглушка
+    секрета: правка тестов не должна обрывать ответ модели.
+    """
+    if isinstance(value, str):
+        return _contains_redacted(value)
+    if isinstance(value, Mapping):
+        if value.get("type") == "tool_use":
+            input_value = value.get("input")
+            if isinstance(input_value, Mapping) and _is_test_input(input_value):
+                return False
+            return _contains_redacted(input_value)
+        if _is_test_input(value):
+            return False
+        return any(has_redacted_tool_use_tokens(item) for item in value.values())
+    if isinstance(value, list):
+        return any(has_redacted_tool_use_tokens(item) for item in value)
     return False
 
 
@@ -948,7 +1033,7 @@ def unresolved_in_tool_use_input(value: Any) -> bool:
     if isinstance(value, Mapping):
         if value.get("type") == "tool_use":
             input_value = value.get("input")
-            if isinstance(input_value, Mapping) and is_test_path(_source_path(input_value)):
+            if isinstance(input_value, Mapping) and _is_test_input(input_value):
                 return False
             return _contains_unresolved(input_value)
         return any(unresolved_in_tool_use_input(item) for item in value.values())
@@ -983,9 +1068,7 @@ def unresolved_tool_use_details(
     if isinstance(value, Mapping):
         if value.get("type") == "tool_use":
             input_value = value.get("input")
-            if isinstance(input_value, Mapping) and is_test_path(
-                _source_path(input_value)
-            ):
+            if isinstance(input_value, Mapping) and _is_test_input(input_value):
                 return []
             base = f"{path}.input" if path else "input"
             return _tokens_with_paths(input_value, base, [])
