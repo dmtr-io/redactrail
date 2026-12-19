@@ -2,6 +2,9 @@
 worth: maybe
 where: redactrail/entities.py:_SECRET_ASSIGN_PASSWORD
 added: 2026-12-14
+moved: 2026-12-19
+wiki: Память/Беклог/redactrail/finance-app-password-examples-latent
+fixed: 2026-12-19
 ---
 
 # Русский текст и тестовые пароли в finance-app дают secret_assign при повторе

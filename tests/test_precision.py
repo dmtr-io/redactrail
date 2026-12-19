@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import unittest
 
+from tests import support
 from redactrail import checksums, entities, ner, scan
 from redactrail.policy import load_policy
 
@@ -133,7 +134,7 @@ class ScanIntegrationTests(unittest.TestCase):
     """Проверка через `scan.detect`: найденные классы не содержат лишних."""
 
     def setUp(self) -> None:
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
 
     def test_datetime_has_no_requisites(self) -> None:
         classes = {f.klass for f in scan.detect("2026-11-28 11:28:27", self.policy)}

@@ -2,6 +2,9 @@
 worth: maybe
 where: redactrail/sanitizer.py:Sanitizer._mask_text
 added: 2026-12-14
+moved: 2026-12-19
+wiki: Память/Беклог/redactrail/real-secret-in-tool-history-blocks-chat
+fixed: 2026-12-19
 ---
 
 # Настоящий секрет в истории инструмента блокирует чат до нового чата

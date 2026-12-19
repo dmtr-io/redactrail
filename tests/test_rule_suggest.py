@@ -47,7 +47,7 @@ class ExtraRuleTests(unittest.TestCase):
 
 class ValidationTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
 
     def test_generalizing_pattern_is_accepted(self) -> None:
         self.assertIsNone(
@@ -108,7 +108,7 @@ class ValidationTests(unittest.TestCase):
 
 class ProposeTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
 
     def _item(self, root, text):
         directory = root / "sessions" / "--G-project--" / "one"

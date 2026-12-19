@@ -21,12 +21,13 @@ IOU_THRESHOLD = 0.5
 
 
 def source_policy() -> Path:
-    """Локальная политика, если она есть, иначе публичный пример.
+    """Публичный пример политики: тесты не зависят от локального `policy.json`.
 
-    Тесты и CI не должны зависеть от `policy.json`: он не публикуется.
+    Живой `policy.json` меняется из админки (`mode: off`, `audit`, другие
+    действия), поэтому тестовый загрузчик всегда берёт `policy.example.json`.
+    Поведение `load_policy()` в рантайме это не меняет.
     """
-    local = ROOT / "policy.json"
-    return local if local.exists() else ROOT / "policy.example.json"
+    return ROOT / "policy.example.json"
 
 
 @contextmanager

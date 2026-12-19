@@ -2,6 +2,9 @@
 worth: later
 where: redactrail/sanitizer.py:_secret_example
 added: 2026-12-14
+moved: 2026-12-19
+wiki: Память/Беклог/redactrail/private-key-in-tool-input-blocks-chat
+fixed: 2026-12-19
 ---
 
 # Синтетический PEM в tmp/apply_tests.py ещё даёт private_key в tool_use

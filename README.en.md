@@ -1,106 +1,129 @@
 # redactrail
 
-Русский(README.md) · [English](README.en.md)
+Russian · English
 
 [![CI](https://github.com/dmtr-io/redactrail/actions/workflows/ci.yml/badge.svg)](https://github.com/dmtr-io/redactrail/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
 
-A local privacy proxy between **DeepSeek Harness** and the provider. It masks
-personal data, bank details and secrets in outbound requests and blocks request
-shapes it cannot parse. Standard library only.
+A local proxy between DeepSeek Harness and the DeepSeek API. It inspects outbound
+model requests, replaces personal data, bank details and secrets with pseudonyms,
+and puts the original values back in the response. Requests it cannot parse
+safely are rejected. There are no third-party dependencies: Python standard
+library only.
 
-> **Status: 0.1.57, beta.** Scope: DeepSeek Harness only, Windows-first.
-> This is not a DLP product and not a compliance guarantee.
+> Status: early beta 0.1.x. DeepSeek Harness on Windows only. This is not a DLP
+> product and not a legal guarantee: it relies on heuristics, dictionaries and
+> rules, and they can be wrong.
 
-## Installation (Windows)
+## What it does
 
-Download the installer from the latest release and run it:
+- **Hides personal data.** Names, phone numbers, emails, Russian tax and pension
+  IDs (INN, OGRN, SNILS), card and account numbers, passports, dates of birth,
+  addresses, logins and company names. The model sees a pseudonym instead of the
+  value.
+- **Hides secrets.** Keys, tokens, passwords and private keys. Unlike other data,
+  secrets are never handed back. What counts as a secret is described in
+  [docs/rules.md](docs/rules.md).
+- **Rejects what it cannot understand.** Unknown fields and block types,
+  attachments and oversized requests. If a request cannot be parsed safely, it
+  never reaches the provider.
+- **Restores original values in the response.** Text, `thinking` blocks and tool
+  arguments get the masked values back. Secrets are never restored.
+- **Helps find gaps.** The admin UI has a review queue and rule editor. A nightly
+  audit reads DSH sessions with a local model and suggests what else might need
+  masking. A human always makes the decision.
+
+Repeated history is not scanned again: detection results are cached. Invisible
+characters (zero-width, bidi) and full-width glyphs are normalized before
+detection, so they cannot be used to bypass the rules.
+
+### How it works
+
+```
+DSH ──► 127.0.0.1:8787 ──► api.deepseek.com
+         │
+         ├── sanitizer: mask or block
+         ├── audit/YYYY-MM-DD.jsonl: classes, hashes, counters
+         └── 127.0.0.1:8788: admin UI, loopback only
+```
+
+Values are never written to disk. The "pseudonym → value" table lives in memory
+for one request, and the provider's response is restored from that same table.
+If the model returns a pseudonym that is not in the current request's table (for
+example, copied from old history), it is replaced with `[скрыто]` in text. In
+tool arguments, a pseudonym in a file path or in a source file causes a refusal.
+Synthetic examples and prose are masked instead of blocking the chat; a real
+secret in history blocks it until removed with
+`python -m redactrail.repair --session <file> --redact-secrets`.
+Details are in [docs/rules.md](docs/rules.md).
+
+## Installation
+
+You need Windows 10/11 and Python 3.12+. The installer does not need
+administrator rights: download it from the latest release and run it.
 
 ```powershell
 irm https://github.com/dmtr-io/redactrail/releases/latest/download/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The installer needs no administrator rights. It:
+The installer installs Python 3.12+ if it is missing (via winget or the
+python.org installer), unpacks the program into `%LOCALAPPDATA%\redactrail`,
+creates `policy.json` from the example (an existing one is left alone), starts
+the proxy and the admin UI, checks `/health`, opens the admin UI and prints the
+address to use in DSH.
 
-- installs Python 3.12+ when missing (winget or the official python.org installer);
-- unpacks the release into `%LOCALAPPDATA%\redactrail`;
-- creates `policy.json` from the example (never overwrites an existing one);
-- starts the proxy and admin UI and checks `/health`;
-- opens the admin UI and prints the address to put into DSH.
+Flags: `-Autostart` (set up autostart right away), `-Port 8787`, `-NoStart`,
+`-NoPython`, `-SourcePath <zip>` (install from a local archive).
 
-Flags: `-Autostart`, `-Port 8787`, `-NoStart`, `-NoPython`,
-`-SourcePath <zip>` (install from a local archive).
+To uninstall, run `uninstall.ps1` from the installation directory. By default it
+keeps `policy.json`, `state/` and `audit/`; with `-Purge` it removes those too.
 
-Uninstall with `uninstall.ps1` from the install directory; by default it
-keeps `policy.json`, `state/` and `audit/`; `-Purge` removes everything.
-
-## Scope
-
-| | |
-|---|---|
-| Client | DeepSeek Harness (DSH), Anthropic Messages wire format |
-| OS | Windows 10/11 |
-| Python | 3.12+ (zstd session audit needs 3.14 or `zstd` in `PATH`) |
-| Other clients | untested; the wire format is compatible, behavior is not guaranteed |
-
-## What it does
-
-- masks names, phones, emails, INN/OGRN/SNILS, cards, passports, dates of
-  birth, addresses, logins and organizations;
-- masks secrets (keys, tokens, passwords, PEM) and **never restores them**;
-  assigning the result of a code expression, a PowerShell cmdlet (`Join-Path`,
-  `Get-ChildItem`) or a bare constant reference in code (`WIKIJS_TOKEN:
-  WIKI_TOKEN`) is not treated as a secret; a literal value is still masked and
-  blocked in `tool_use`. A secret-like example inside a string literal (`'…'`,
-  `"…"`, `` `…` ``), a command here-string or a fenced documentation block is
-  masked without blocking the edit; a token placeholder ending in `…` is not
-  treated as a token;
-- blocks unknown fields, block types, images, documents and oversized requests
-  (fail closed);
-- restores pseudonyms in responses: text, `thinking` and `tool_use`; an
-  unresolved token in `tool_use.input` is always rejected (400 before the
-  provider, an SSE `error` in a stream; test files excepted), and redacted
-  classes are never restored: a secret in history blocks the turn until a new
-  chat. Test files are excepted (paths come from `path`/`file_path` or
-  `apply_patch` headers: `*** Update/Add/Delete File`, `*** Move to`), as are
-  documentation and quoted/fenced examples: token-like fixtures are masked or
-  marked `[скрыто]` without breaking the chat. Mixed patches and real
-  unquoted secret assignments in non-test source still block. Rejections count
-  in `blocked` and separately in `restore_blocked`;
-- caches detection results per text hash and policy fingerprint;
-- normalizes zero-width, bidi and full-width characters before detection;
-- ships an admin UI and a local-model audit that suggests rules for missed PII;
-  a human approves every change.
-
-## Quick start
+## Quick start from source
 
 ```powershell
 copy policy.example.json policy.json
 python -m redactrail.app
 ```
 
+This starts the proxy and the admin UI in one process. Check
+`http://127.0.0.1:8787/health`: it should answer
+`{"status": "ok", "mode": "strict"}`. Open the admin UI manually at
+**http://127.0.0.1:8788/**.
+
+The easiest way to run and stop the proxy is the menu, `.\menu.cmd`: start, stop,
+restart, status, logs, admin UI, autostart and uninstall. Scripts can use the
+same actions via `powershell -ExecutionPolicy Bypass -File .\menu.ps1 -Action status`;
+the available actions are `start`, `stop`, `restart`, `logs`, `admin`,
+`autostart`, `noautostart`, `uninstall`. If you only need the proxy without the
+admin UI, use `.\run.cmd` or `.\run.ps1` with `-Port` and `-Mode audit`.
+
+### Autostart
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -NoAudit
+```
+
+The `redactrail` scheduled task runs `pythonw.exe` without a console window;
+`-NoAudit` turns off the nightly audit. The interpreter is taken from
+`%USERPROFILE%\.dsh\dsh-runtimes\…`, then from `PATH`. On machines with the
+Microsoft Store stub, point `REDACTRAIL_PYTHON` at a real Python 3.12+.
+
 ## Connecting DSH
 
-DSH talks to `http://127.0.0.1:8787/anthropic`; the proxy masks the request,
-forwards it to `api.deepseek.com` and restores pseudonyms in the response. The
-DSH profile needs **two** entries: the provider address and the allowed token
-origin.
+DSH sends requests to `http://127.0.0.1:8787/anthropic`. The proxy masks the
+request, forwards it to `api.deepseek.com` and restores the response. So the DSH
+profile needs two entries: the provider address and the origin that the account
+service is allowed to issue a token for.
 
-1. **Start the proxy and check its health.**
+1. **Start the proxy and check `/health`.** If the route in DSH is enabled while
+   the proxy is down, DSH simply stops answering messages, with no clear error in
+   the UI.
 
-   ```powershell
-   .\menu.cmd                     # or: .\menu.ps1 -Action status
-   ```
-
-   `http://127.0.0.1:8787/health` → `{"status": "ok", "mode": "strict"}`.
-   Do not skip this: with the route enabled and the proxy down, DSH simply stops
-   answering.
-
-2. **Add both entries to the DSH profile patch.**
+2. **Add both entries to the profile patch.**
    File: `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`
-   (on other machines — `$DSH_HOME/profiles/desktop/cordis.patch.yml`).
+   (on another machine — `$DSH_HOME/profiles/desktop/cordis.patch.yml`).
 
    ```yaml
    # ── redactrail: route model traffic through the local masker ──
@@ -117,124 +140,133 @@ origin.
        inferenceOrigin: http://127.0.0.1:8787
    ```
 
-   Do not set `desktopPlatform`: the DSH base layer already sets it for desktop
-   profiles on macOS and Windows. The `/anthropic` suffix in `baseURL` is
-   required — the proxy strips it before `/v1/messages`.
+   The `/anthropic` suffix in `baseURL` is required: the proxy strips it before
+   `/v1/messages`. Do not set `desktopPlatform`; the DSH base layer sets it.
 
-3. **Restart DSH and confirm traffic goes through the proxy.**
+3. **Restart DSH and send a message.** Then look at the latest audit record:
 
    ```powershell
    Get-Content .\audit\$(Get-Date -Format yyyy-MM-dd).jsonl -Tail 1
    ```
 
-   A new line (`"mode": "strict"`, non-zero `bytes`) means the route works;
-   classes in `masked` show what was masked.
+   A new line with `"mode": "strict"` and non-zero `bytes` means traffic goes
+   through the proxy. The `masked` field shows which classes were masked.
 
-**Rollback.** Remove both entries (or restore the file from a backup) and
-restart DSH.
+**Rollback.** Remove both entries (or restore the file from a backup) and restart
+DSH.
 
-### When something is wrong
+### If something goes wrong
 
-| Symptom | Where to look |
+| Symptom | What to check |
 |---|---|
-| DSH stops answering | the proxy is down: `.\menu.ps1 -Action status`, `state\app.log`, `/health` |
-| 401 / "unauthorized" | `deepseek-account.inferenceOrigin` is missing or is not `http://127.0.0.1:8787` |
-| Proxy returns 400 / `restore_error` | a `tool_use` still contains an unresolved token or a redacted class: remove the secret from history or start a new chat; see `restore_blocked` in `audit\*.jsonl` and `/stats` |
-| Proxy returns `blocked` with a class | a rule fired: `audit\*.jsonl` (`"blocked"`), admin UI log; relax only deliberately (`allow`, `extra_rules`) |
-| Traffic flows but `audit` does not grow | DSH was not restarted, or `baseURL` did not apply: re-read `cordis.patch.yml` |
-| The `redactrail` task exists but the proxy does not start | no Python 3.12+: `state\app.log`, `REDACTRAIL_PYTHON` |
+| DSH stops answering messages | the proxy is down: `.\menu.ps1 -Action status`, `state\app.log`, `/health` |
+| DSH returns 401 / "unauthorized" | `deepseek-account.inferenceOrigin` is missing from the patch or is not `http://127.0.0.1:8787` |
+| Proxy returns 400 / `restore_error` | a `tool_use` still has an unresolved pseudonym or a secret: start a new chat or repair history with `python -m redactrail.repair --session <file>` (add `--redact-secrets` for literal secrets); check `restore_blocked` in `audit\*.jsonl` and `/stats` |
+| Error `blocked` with a class | a rule fired: `audit\*.jsonl` (`"blocked"`), the log in the admin UI; relax rules only deliberately (`allow`, `extra_rules`) |
+| Traffic flows but `audit` gets no new lines | DSH was not restarted or `baseURL` did not take effect: re-read `cordis.patch.yml` |
+| The `redactrail` task exists but the proxy does not start | Python 3.12+ is missing: check `state\app.log` and `REDACTRAIL_PYTHON` |
 
-Details — [docs/dsh.md](docs/dsh.md).
-
-## Autostart
-
-A scheduler task runs `pythonw.exe` without a console window or browser:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -NoAudit
-```
-
-Autostart looks for the interpreter in `%USERPROFILE%\.dsh\dsh-runtimes\…`, then
-in `PATH`. On machines with the Microsoft Store stub, point `REDACTRAIL_PYTHON`
-at a real Python 3.12+.
-
-The admin UI is opened manually: **http://127.0.0.1:8788/**.
+More details are in [docs/dsh.md](docs/dsh.md).
 
 ## Configuration
 
-Everything lives in `policy.json` (see [policy.example.json](policy.example.json)):
-`mode`, per-class `actions`, `markers`, `allow`, `restore`, `request` fields,
-`limits`, `review` and `extra_rules`. The model endpoint is a setting
-(**Processes → Model endpoint** or `REDACTRAIL_REVIEW_URL`), localhost by
-default.
+All settings live in `policy.json`; see [policy.example.json](policy.example.json)
+for the defaults.
 
-`restore.block_unresolved: true` adds checks for a suspicious login or source
-content; the generic unresolved-`tool_use` rejection is always on. `limits.request_chars` is
-advisory by default; `limits.max_text_chars` is always a hard fail-closed cap, and
-`REDACTRAIL_ENFORCE_LIMITS=1` makes `request_chars` hard too.
-Transport timeouts: `REDACTRAIL_READ_TIMEOUT` (30 s), `REDACTRAIL_STREAM_TIMEOUT`
-(60 s), stream buffer cap `REDACTRAIL_STREAM_MAX_BUFFER` (32 MB).
+| Section | What it controls |
+|---|---|
+| `mode` | `strict`, `audit` or `off` |
+| `actions` | what to do with each class: `mask`, `block` or `allow` |
+| `markers` | confidentiality marker phrases |
+| `allow` | what not to mask: GUIDs, URLs, ISO dates, your own patterns |
+| `restore` | whether to restore text and `tool_use`; `unresolved` sets what happens to a pseudonym without a value (`marker`, `pass`, `block`); `block_unresolved` enables strict mode and extra checks |
+| `request` | allowed fields, roles and block types |
+| `limits` | chunk and request sizes, scanning budget, log retention. `max_text_chars` is a hard cap; `request_chars` is only logged by default |
+| `review` | local audit model and endpoint, sessions directory, period and volume |
+| `extra_rules` | extra regular-expression rules approved by a human |
 
-Source files and `tool_result` are treated as code: selectors outside string
-literals are not masked as logins, so the agent does not get pseudonyms instead
-of identifiers.
+The audit model endpoint can be set in the admin UI (**Processes → Model
+endpoint**) or with `REDACTRAIL_REVIEW_URL`.
 
-## Control menu
+### Environment variables
 
-`.\menu.cmd` (or `.\menu.ps1 -Action status`) starts/stops/restarts the proxy,
-shows logs, opens the admin UI, toggles autostart and uninstalls.
+| Variable | Meaning |
+|---|---|
+| `REDACTRAIL_PYTHON` | interpreter for `run.cmd`, the menu and the installer |
+| `REDACTRAIL_POLICY`, `REDACTRAIL_KEY`, `REDACTRAIL_AUDIT` | paths to the policy, pseudonym key and audit log |
+| `REDACTRAIL_PORT` | proxy port (default 8787) |
+| `REDACTRAIL_READ_TIMEOUT` | how long to wait for a request body, seconds (30) |
+| `REDACTRAIL_STREAM_TIMEOUT` | how long to wait for a stream line, seconds (60) |
+| `REDACTRAIL_STREAM_MAX_BUFFER` | stream block buffer limit, bytes (32 MB) |
+| `REDACTRAIL_ENFORCE_LIMITS=1` | make `limits.request_chars` a hard cap; `max_text_chars` always applies |
+| `REDACTRAIL_REVIEW_URL` | local audit model endpoint |
 
 ## Screenshots
 
-Synthetic demo data only:
+Demo data, no real personal information:
 
 ![Dashboard](docs/images/admin-dashboard.png)
-![Queue](docs/images/admin-queue.png)
+![Review queue](docs/images/admin-queue.png)
 ![Rules](docs/images/admin-rules.png)
 
 ## Benchmark
 
-199 synthetic documents / 421 entities:
+The corpus is synthetic: 207 documents, 424 entities, about 13.8 thousand
+characters.
 
-```
+```powershell
 python scripts/bench_detectors.py --corpus tests/corpus/pii_bench.jsonl --gate
 ```
 
-Current result: recall 1.00 (overlap), precision 1.00, FP 0, p95 < 1 ms.
-This measures the rules on a synthetic corpus, **not** production validation.
-Method and limitations: [docs/benchmark.md](docs/benchmark.md) (Russian).
+The latest run: recall 1.00 (overlap), precision 1.00, no false positives, p95
+around 0.6 ms. The `user` class (logins) has recall 0.97: one of 33 examples is
+missed. This measures the rules on synthetic data; it is not validation on real
+data. Method and limitations are in [docs/benchmark.md](docs/benchmark.md)
+(Russian).
 
 ## Limitations
 
-- Heuristics: unusual name forms, rare addresses and transliteration can pass.
-- Audit is advice, not a guarantee; the local model can be wrong.
-- Secrets are never restored, but they may already be in DSH history from
-  before the proxy was enabled.
-- Windows-only: Linux/macOS are untested.
-- **Provided AS IS**, without warranties; use at your own risk. The author does
-  not guarantee PII protection and is not liable to the extent permitted by law.
-- In code (source files by `path`, `tool_result`, blocks with `package`/`func`/`:=`)
-  dotted identifiers outside strings and `pkg.Name` selectors are not masked as
-  logins; logins in prose, comments, paths and next to `login/user/email/...` are
-  masked. Skipped identifiers are counted in `audit/*.jsonl` as `skipped_user`.
-- In code, NER looks for names only in comments; names inside code string literals
-  may be missed — regex rules and secrets still apply there.
+- Heuristics can miss unusual name forms, rare addresses and transliteration.
+- Logins in code and prose without context are not masked, and NER may miss
+  names inside code string literals. See [docs/rules.md](docs/rules.md) for how
+  these rules work (Russian).
+- The nightly audit gives advice, not guarantees: the local model can be wrong.
+- Secrets are never restored. If a real secret got into DSH history, repair with
+  `--redact-secrets` replaces it with a marker, but treat the secret as
+  compromised: it had already been in history before the repair.
+- Linux and macOS are untested.
+- The project is provided "as is", without warranties; use it at your own risk.
+  The author does not guarantee protection of personal data and accepts no
+  liability to the extent permitted by applicable law.
 
 ## Security
 
-Proxy and admin listen on loopback only; the admin UI is not designed for a
-network. Report issues privately per [SECURITY.md](SECURITY.md); threat model in
+The proxy and the admin UI listen on `127.0.0.1` only; the admin UI is not meant
+to be exposed to a network. Report vulnerabilities privately as described in
+[SECURITY.md](SECURITY.md). The threat model is in
 [docs/threat-model.md](docs/threat-model.md) (Russian).
 
 ## Documentation
 
-Detailed documentation is currently in Russian:
-[docs/admin-ui.md](docs/admin-ui.md) · [docs/audit.md](docs/audit.md) ·
-[docs/benchmark.md](docs/benchmark.md) · [docs/rules.md](docs/rules.md) ·
-[docs/storage.md](docs/storage.md) · [docs/threat-model.md](docs/threat-model.md) ·
-[docs/dsh.md](docs/dsh.md) · [docs/pii-code-context.md](docs/pii-code-context.md).
+The detailed guides are in Russian for now.
+
+- [docs/dsh.md](docs/dsh.md) — connecting DSH, checks and logs.
+- [docs/rules.md](docs/rules.md) — rules, logins, secrets and unresolved
+  pseudonyms.
+- [docs/threat-model.md](docs/threat-model.md) — what the proxy protects against
+  and what it does not.
+- [docs/admin-ui.md](docs/admin-ui.md) — the admin UI.
+- [docs/audit.md](docs/audit.md) — nightly session audit.
+- [docs/storage.md](docs/storage.md) — what is stored and where.
+- [docs/benchmark.md](docs/benchmark.md) — detector benchmark.
+- [docs/pii-code-context.md](docs/pii-code-context.md) — why logins in code
+  trigger so many false positives.
+- [docs/decisions/](docs/decisions/README.md) — architecture decision records.
 
 ## Contributing and license
 
-[CONTRIBUTING.en.md](CONTRIBUTING.en.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) ·
-[MIT](LICENSE).
+See [CONTRIBUTING.en.md](CONTRIBUTING.en.md) and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Tests and the benchmark run via
+`scripts/test.ps1`; fixtures must contain synthetic data only.
+
+License: [MIT](LICENSE).

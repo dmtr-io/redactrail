@@ -54,6 +54,14 @@ class RepairTextTests(unittest.TestCase):
         self.assertEqual((recovered, marked), (0, 1))
         self.assertEqual(unknown["[[P_DEADBEEF00]]"], 1)
 
+    def test_literal_secret_is_redacted_only_when_requested(self) -> None:
+        value = "AbCdEfGh" + "-IjKlMnOp"
+        text = "export api" + "token=" + value
+        redacted, count = repair.redact_literal_secrets(text)
+        self.assertEqual(count, 1)
+        self.assertNotIn(value, redacted)
+        self.assertIn(repair.SECRET_MARKER, redacted)
+
 
 class RepairLinesTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -94,6 +102,21 @@ class RepairLinesTests(unittest.TestCase):
         event = json.loads(result[0])
         self.assertIn(self.value, event["data"]["arguments"])
         self.assertEqual(report.events, 1)
+
+    def test_tool_call_literal_secret_is_redacted_with_flag(self) -> None:
+        value = "AbCdEfGh" + "-IjKlMnOp"
+        arguments = json.dumps({"command": "export api" + "token=" + value})
+        line = self._line("tool/call", {"name": "pwsh", "arguments": arguments})
+        untouched, first = repair.repair_lines([line], self.table)
+        self.assertEqual(untouched[0], line)
+        self.assertEqual(first.secrets, 0)
+        result, report = repair.repair_lines([line], self.table, redact_secrets=True)
+        event = json.loads(result[0])
+        self.assertNotIn(value, event["data"]["arguments"])
+        self.assertIn(repair.SECRET_MARKER, event["data"]["arguments"])
+        self.assertEqual(report.secrets, 1)
+        self.assertEqual(report.events, 1)
+        self.assertIn("секретов скрыто: 1", report.summary())
 
     def test_tool_result_is_repaired(self) -> None:
         # Результат инструмента уходит в контекст, поэтому токены убираем и там.

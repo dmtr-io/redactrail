@@ -2,6 +2,9 @@
 worth: maybe
 where: redactrail/proxy.py:SseRestorer._must_block
 added: 2026-12-14
+moved: 2026-12-19
+wiki: Память/Беклог/redactrail/unresolved-token-in-protected-source-blocks
+fixed: 2026-12-19
 ---
 
 # Неразвёрнутый токен в исходнике/команде всё ещё обрывает ответ (4B)

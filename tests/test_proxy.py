@@ -121,6 +121,8 @@ def start_fake_upstream() -> ThreadingHTTPServer:
 
 
 def start_proxy(upstream: str, root: Path, policy_path: Path | None = None):
+    if policy_path is None:
+        policy_path = support.source_policy()
     server = build_server(
         port=0,
         upstream=upstream,
@@ -1082,14 +1084,22 @@ class KeyLifecycleTests(unittest.TestCase):
             key_path = tmp / "state" / "secret.key"
             audit_dir = tmp / "audit"
             first = build_server(
-                port=0, upstream="http://127.0.0.1:1", key_path=key_path, audit_dir=audit_dir
+                port=0,
+                upstream="http://127.0.0.1:1",
+                policy_path=support.source_policy(),
+                key_path=key_path,
+                audit_dir=audit_dir,
             )
             first.server_close()
             log = (tmp / "state" / "proxy.log").read_text(encoding="utf-8")
             self.assertIn("key_created", log)
 
             second = build_server(
-                port=0, upstream="http://127.0.0.1:1", key_path=key_path, audit_dir=audit_dir
+                port=0,
+                upstream="http://127.0.0.1:1",
+                policy_path=support.source_policy(),
+                key_path=key_path,
+                audit_dir=audit_dir,
             )
             second.server_close()
             log = (tmp / "state" / "proxy.log").read_text(encoding="utf-8")

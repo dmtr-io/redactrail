@@ -89,7 +89,7 @@ class ExtractionTests(unittest.TestCase):
             self.assertTrue(any("Клиент" in text for text in texts))
 
     def test_mask_known_replaces_person(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         masked, count = review.mask_known("Клиент Иванов Иван Иванович звонил", policy)
         self.assertGreaterEqual(count, 1)
         # Метка несёт покрытие: сколько символов значения скрыто.
@@ -98,7 +98,7 @@ class ExtractionTests(unittest.TestCase):
         self.assertNotIn("Иванов Иван Иванович", masked)
 
     def test_placeholders_are_numbered_by_value(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         masked, _ = review.mask_known(
             "Клиент Иванов Иван Иванович, второй Иван Петров, снова Иванов Иван Иванович",
             policy,
@@ -161,7 +161,7 @@ class ParseTests(unittest.TestCase):
 
 class RunReviewTests(unittest.TestCase):
     def test_noise_categories_and_short_quotes_are_ignored(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
 
         def reviewer(chunk: str) -> list[dict]:
             return [
@@ -180,7 +180,7 @@ class RunReviewTests(unittest.TestCase):
             self.assertEqual(report.findings[0].length, len("Сириус-7"))
 
     def test_report_has_hashes_not_values(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         # [[P_DD7A1F23F4]] цитата, которой правила не знают: она остаётся в тексте
         # после маскировки и именно её модель должна найти.
         quote = "Сириус-7"
@@ -244,7 +244,7 @@ class RunReviewTests(unittest.TestCase):
         self.assertTrue(chunks[-1].endswith("Смитом"))
 
     def test_long_block_tail_is_audited(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         seen: list[str] = []
 
         def reviewer(chunk: str) -> list[dict]:
@@ -269,7 +269,7 @@ class RunReviewTests(unittest.TestCase):
             self.assertGreaterEqual(suggestion["part"], 1)
 
     def test_report_has_id_and_times_unique_per_run(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root = tmp / "sessions"
             root.mkdir()
@@ -288,7 +288,7 @@ class RunReviewTests(unittest.TestCase):
                 self.assertIn(data["id"], path.name)
 
     def test_zero_limit_audits_everything(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root = tmp / "sessions"
             root.mkdir()
@@ -299,7 +299,7 @@ class RunReviewTests(unittest.TestCase):
             self.assertFalse(report.cancelled)
 
     def test_cancel_does_not_count_fragment(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root = tmp / "sessions"
             root.mkdir()
@@ -317,7 +317,7 @@ class RunReviewTests(unittest.TestCase):
             self.assertEqual(report.chunks, 0)  # отмена до обработки — счётчик не растёт
 
     def test_same_text_in_different_sessions_is_not_lost(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         seen: list[str] = []
 
         def reviewer(chunk: str) -> list[dict]:
@@ -349,7 +349,7 @@ class RunReviewTests(unittest.TestCase):
             self.assertEqual(len({item["id"] for item in suggestions}), 2)
 
     def test_overlap_does_not_duplicate_findings(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         quoted = "Смитом"
         filler = "слово " * 1200  # ~7200 символов: гарантированно два фрагмента
         text = filler[:5800] + " " + quoted + " " + filler
@@ -414,7 +414,7 @@ class RunReviewTests(unittest.TestCase):
         self.assertEqual(review.meaningful_findings(items), [{"category": "person", "quote": "Смит"}])
 
     def test_no_llm_mode_counts_chunks(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root = tmp / "sessions"
             root.mkdir()
@@ -424,7 +424,7 @@ class RunReviewTests(unittest.TestCase):
             self.assertEqual(report.findings, [])
 
     def test_unreadable_session_reported(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root = tmp / "sessions"
             (root / "d").mkdir(parents=True)
@@ -449,7 +449,7 @@ class CursorTests(unittest.TestCase):
             handle.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     def test_resume_skips_audited_events(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root, path = self.prepare(tmp)
             cursor = tmp / "state" / "audit-cursor.json"
@@ -475,7 +475,7 @@ class CursorTests(unittest.TestCase):
             self.assertEqual(next(iter(entries.values()))["events"], 7, "курсор сдвинулся за новое")
 
     def test_resume_restarts_when_file_rewritten(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root, path = self.prepare(tmp)
             cursor = tmp / "state" / "audit-cursor.json"
@@ -495,7 +495,7 @@ class CursorTests(unittest.TestCase):
             self.assertFalse(report.resumed)
 
     def test_full_run_refreshes_cursor(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root, path = self.prepare(tmp)
             cursor = tmp / "state" / "audit-cursor.json"
@@ -510,7 +510,7 @@ class CursorTests(unittest.TestCase):
             self.assertEqual(resumed.chunks, 0, "после полного прогона новых событий нет")
 
     def test_limit_moves_cursor_only_past_processed(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root, _ = self.prepare(tmp)
             cursor = tmp / "state" / "audit-cursor.json"
@@ -570,7 +570,7 @@ class ModelAvailabilityTests(unittest.TestCase):
 
 class BlockSuggestionTests(unittest.TestCase):
     def test_skips_already_allowed_and_suggests_new(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             day = date.today().isoformat()
             (tmp / f"blocks-{day}.jsonl").write_text(
@@ -615,7 +615,7 @@ class IdentifierFilterTests(unittest.TestCase):
             self.assertFalse(review.looks_like_identifier(value), value)
 
     def test_audit_drops_identifier_quotes(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         with support.scratch_dir() as tmp:
             root = tmp / "sessions"
             directory = root / "--G-project--" / "s"

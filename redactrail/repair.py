@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from . import entities
 from .pseudonym import PREFIXES, Pseudonymizer
 from .sanitizer import UNRESOLVED_MARKER, UNRESOLVED_TOKEN_PATTERN
 from .sessions import compress_session, decompress_session
@@ -35,6 +36,12 @@ _CLASSES = tuple(
     if klass not in ("private_key", "secret_token", "secret_assign")
 )
 
+#: Классы, литеральные значения которых можно вычистить из истории починкой.
+_SECRET_CLASSES = frozenset({"private_key", "secret_token", "secret_assign"})
+
+#: Чем заменяется настоящий секрет в истории при `--redact-secrets`.
+SECRET_MARKER = "[секрет скрыт]"
+
 
 class RepairError(RuntimeError):
     """Сессию починить нельзя: не читается, не пишется или не найден ключ."""
@@ -49,6 +56,7 @@ class RepairReport:
     tokens: int = 0
     recovered: int = 0
     marked: int = 0
+    secrets: int = 0
     events: int = 0
     unknown: Counter[str] = field(default_factory=Counter)
 
@@ -63,6 +71,8 @@ class RepairReport:
             parts.append("не найдено: " + ", ".join(
                 f"{token}×{count}" for token, count in self.unknown.most_common(5)
             ))
+        if self.secrets:
+            parts.append(f"секретов скрыто: {self.secrets}")
         return "; ".join(parts)
 
 
@@ -195,6 +205,35 @@ def repair_text(
     return result, recovered, marked, unknown
 
 
+def redact_literal_secrets(
+    text: str, marker: str = SECRET_MARKER
+) -> tuple[str, int]:
+    """Заменить литеральные секреты в тексте пометкой, не трогая псевдонимы.
+
+    Нужно для историй, где настоящий секрет попал в аргументы инструмента и
+    каждый следующий запрос упирается в него. Значения не журналируются.
+    """
+    findings = [
+        finding
+        for finding in entities.find_entities(text)
+        if finding.klass in _SECRET_CLASSES
+    ]
+    if not findings:
+        return text, 0
+    pieces: list[str] = []
+    cursor = 0
+    count = 0
+    for finding in sorted(findings, key=lambda item: (item.start, item.end)):
+        if finding.start < cursor:
+            continue
+        pieces.append(text[cursor:finding.start])
+        pieces.append(marker)
+        cursor = finding.end
+        count += 1
+    pieces.append(text[cursor:])
+    return "".join(pieces), count
+
+
 #: Поля, которые нельзя трогать: по ним DSH сверяет и перерисовывает поток.
 _STREAM_SKIP_KEYS = frozenset({"signature", "id", "callId", "name", "model", "type", "role"})
 
@@ -247,6 +286,8 @@ def repair_lines(
     lines: Sequence[str],
     table: Mapping[str, str],
     marker: str = UNRESOLVED_MARKER,
+    *,
+    redact_secrets: bool = False,
 ) -> tuple[list[str], RepairReport]:
     """Починить строки сессии, не трогая чужие сообщения и структуру события."""
     report = RepairReport(path=Path("."))
@@ -259,7 +300,11 @@ def repair_lines(
             continue
         changed = False
         for holder, key in list(_iter_text_slots(event)):
-            repaired, recovered, marked, unknown = repair_text(holder[key], table, marker)
+            source = holder[key]
+            if redact_secrets:
+                source, secrets = redact_literal_secrets(source, SECRET_MARKER)
+                report.secrets += secrets
+            repaired, recovered, marked, unknown = repair_text(source, table, marker)
             report.tokens += recovered + marked
             report.recovered += recovered
             report.marked += marked
@@ -282,6 +327,7 @@ def repair_session(
     pool: Sequence[Path] | None = None,
     marker: str = UNRESOLVED_MARKER,
     dry_run: bool = False,
+    redact_secrets: bool = False,
     max_pool_chars: int = 30_000_000,
 ) -> RepairReport:
     """Починить одну сессию; словарь значений — она сама и соседние сессии.
@@ -323,7 +369,7 @@ def repair_session(
             scanned += len(text)
 
     table = token_table(candidate_values(texts), pseudonymizer)
-    result, report = repair_lines(lines, table, marker)
+    result, report = repair_lines(lines, table, marker, redact_secrets=redact_secrets)
     report.path = path
 
     if dry_run or report.events == 0:
@@ -360,6 +406,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session", required=True, help="файл session.v4.jsonl.zstd")
     parser.add_argument("--key", default="state/secret.key", help="ключ псевдонимов")
     parser.add_argument("--dry-run", action="store_true", help="только показать счётчики")
+    parser.add_argument(
+        "--redact-secrets",
+        action="store_true",
+        help="заменить литеральные секреты в истории пометкой (с резервной копией)",
+    )
     parser.add_argument("--no-pool", action="store_true", help="не читать соседние сессии")
     args = parser.parse_args(argv)
     path = Path(args.session)
@@ -377,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
             Pseudonymizer.from_key_file(args.key),
             pool=pool,
             dry_run=args.dry_run,
+            redact_secrets=args.redact_secrets,
         )
     except RepairError as error:
         print(f"[repair] {error}", file=sys.stderr)

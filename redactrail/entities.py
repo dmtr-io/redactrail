@@ -250,6 +250,40 @@ _PRIVATE_KEY = _pattern(
     rf"(?s)(?:{_PEM_BEGIN}.*?{_PEM_END}|{_PEM_BEGIN}.*\Z)"
 )
 
+_PEM_HEADER = _pattern(r"^[A-Za-z][A-Za-z0-9-]*:[ \t]")
+_BASE64_BODY = _pattern(r"[A-Za-z0-9+/=]+")
+
+
+def _private_key_ok(value: str) -> bool:
+    """PEM-блок, а не кусок кода между заголовками BEGIN и END.
+
+    Правило ищет границы ключа, но в исходниках и диагностических командах
+    между ними часто стоит выражение вроде конкатенации строк. Тело настоящего
+    PEM состоит из base64 и, для зашифрованных ключей, нескольких заголовков
+    вида `Proc-Type:`/`DEK-Info:`. Кавычки, плюсы и звёзды выражений сюда
+    не проходят, поэтому такой фрагмент не считается приватным ключом.
+    """
+    begin = re.match(_PEM_BEGIN, value)
+    if begin is None:
+        return False
+    rest = value[begin.end():]
+    end = re.search(_PEM_END, rest)
+    if end is not None:
+        rest = rest[: end.start()]
+    if not rest.strip():
+        return True
+    normalized = rest.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+    lines = [line.strip() for line in normalized.splitlines()]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and _PEM_HEADER.match(lines[0]) and not _BASE64_BODY.fullmatch(lines[0]):
+        lines.pop(0)
+    payload = "".join(lines).replace(" ", "")
+    if len(payload) < 16:
+        return False
+    return _BASE64_BODY.fullmatch(payload) is not None
+
+
 _SECRET_TOKEN = _pattern(
     r"(?:"
     r"AKIA[0-9A-Z]{16}"
@@ -368,7 +402,7 @@ _BLOB = _pattern(r"[A-Za-z0-9+/]{512,}+={0,2}")
 
 
 RULES: tuple[Rule, ...] = (
-    Rule("private_key", _PRIVATE_KEY, precheck=("-----begin",)),
+    Rule("private_key", _PRIVATE_KEY, _private_key_ok, precheck=("-----begin",)),
     Rule("secret_token", _SECRET_TOKEN, precheck=("akia", "asia", "ghp_", "github_pat_",
                                                   "xox", "sk_", "sk-", "aiza", "eyj", "bearer"),
          context_validator=_secret_token_ok),

@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 import unittest
 
+from tests import support
 from redactrail import scan
 from redactrail.policy import load_policy
 
@@ -51,7 +52,7 @@ def measure(text: str, policy) -> float:
 
 class BudgetTests(unittest.TestCase):
     def test_hundred_kilobytes_within_budget(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         budget = policy.limits.budget_ms
         text = build_text(SAMPLE_KIB * 1024)
         # Прогрев: компиляция и кеширование форм словарей.
@@ -65,7 +66,7 @@ class BudgetTests(unittest.TestCase):
         )
 
     def test_budget_is_sane(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         self.assertGreaterEqual(policy.limits.budget_ms, 50)
         self.assertLessEqual(policy.limits.budget_ms, 1000)
 

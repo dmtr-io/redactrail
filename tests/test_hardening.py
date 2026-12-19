@@ -41,7 +41,7 @@ def _tool_use_payload(command: str) -> dict:
 
 class SecretAssignmentTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
 
     def test_prefixed_and_suffixed_keys_are_detected(self) -> None:
         samples = (
@@ -83,7 +83,7 @@ class SecretAssignmentTests(unittest.TestCase):
 
 class ToolUseBlockTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
         context = support.scratch_dir()
         tmp = context.__enter__()
         self.addCleanup(context.__exit__, None, None, None)
@@ -169,7 +169,7 @@ class ToolUseBlockTests(unittest.TestCase):
 
 class LoginStopListTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
 
     def test_file_names_are_not_logins(self) -> None:
         findings = scan.detect("login: Form.form redactrail.proxy bob.smith", self.policy)
@@ -179,7 +179,7 @@ class LoginStopListTests(unittest.TestCase):
 
 class MarkerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
 
     def test_policy_list_is_not_a_marker(self) -> None:
         text = '{\n  "markers": [\n    "коммерческая тайна",\n    "under nda"\n  ]\n}'

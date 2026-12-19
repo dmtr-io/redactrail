@@ -13,7 +13,7 @@ from tests import support
 
 class DetectTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
 
     def test_finds_mixed_entities(self) -> None:
         text = "Иванов Иван Иванович, +7 999 123-45-67, ivanov@example.ru"
@@ -36,7 +36,7 @@ class DetectTests(unittest.TestCase):
         self.assertEqual([(f.start, f.end, f.klass) for f in strict], [(f.start, f.end, f.klass) for f in audit])
 
     def test_ner_runs_on_code_comments_only(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         text = (
             "package main\n"
             "// клиент Иванов Иван Иванович\n"
@@ -58,23 +58,23 @@ class AllowTests(unittest.TestCase):
         text = "https://example.ru/order/4111111111111111"
         permissive = Policy()
         self.assertIn("card", {f.klass for f in scan.detect(text, permissive)})
-        self.assertNotIn("card", {f.klass for f in scan.detect(text, load_policy())})
+        self.assertNotIn("card", {f.klass for f in scan.detect(text, load_policy(support.source_policy()))})
 
     def test_guid_is_allowed(self) -> None:
         text = "Заказ 550e8400-e29b-41d4-a716-446655440000 создан"
-        self.assertEqual(scan.detect(text, load_policy()), [])
+        self.assertEqual(scan.detect(text, load_policy(support.source_policy())), [])
 
     def test_allow_never_hides_secret(self) -> None:
         text = "https://example.ru/x?password=hunter2secret"
-        findings = scan.detect(text, load_policy())
+        findings = scan.detect(text, load_policy(support.source_policy()))
         self.assertIn("secret_assign", {f.klass for f in findings})
-        self.assertFalse(scan.blocked(findings, load_policy()))
+        self.assertFalse(scan.blocked(findings, load_policy(support.source_policy())))
     def setUp(self) -> None:
         context = support.scratch_dir()
         self.tmp = context.__enter__()
         self.addCleanup(context.__exit__, None, None, None)
         self.pseudonymizer = Pseudonymizer.from_key_file(self.tmp / "secret.key")
-        self.policy = load_policy()
+        self.policy = load_policy(support.source_policy())
 
     def test_masks_and_returns_table(self) -> None:
         text = "Позвоните Иванову Ивану Ивановичу на +7 999 123-45-67"
@@ -106,7 +106,7 @@ class AllowTests(unittest.TestCase):
 
 class ChunkingTests(unittest.TestCase):
     def test_entity_on_chunk_boundary_is_found(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         size = policy.limits.chunk_chars
         prefix = "а" * (size - 10)
         text = prefix + " +7 999 123-45-67 " + "б" * 1000
@@ -114,7 +114,7 @@ class ChunkingTests(unittest.TestCase):
         self.assertIn("phone", classes)
 
     def test_every_finding_is_inside_text(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         text = ("Иванов Иван Иванович писал письма. " * 800) + "+7 999 123-45-67"
         for finding in scan.detect(text, policy):
             self.assertLessEqual(finding.end, len(text))
@@ -128,7 +128,7 @@ class CacheTests(unittest.TestCase):
             scan._CACHE_STATS.update({"hits": 0, "misses": 0})
 
     def test_second_call_is_cached(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         text = "тел +7 999 123-45-67"
         first = scan.detect(text, policy)
         second = scan.detect(text, policy)
@@ -138,7 +138,7 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(stats["hits"], 1)
 
     def test_policy_change_invalidates_cache(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         text = "тел +7 999 123-45-67"
         scan.detect(text, policy)
         scan.detect(text, policy.with_mode("audit"))
@@ -146,7 +146,7 @@ class CacheTests(unittest.TestCase):
 
 
     def test_cache_holds_history_larger_than_32_blocks(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         texts = [f"клиент {i} звонил на +7 999 123-45-{i:02d}" for i in range(120)]
         for text in texts:
             scan.detect(text, policy)
@@ -159,7 +159,7 @@ class CacheTests(unittest.TestCase):
         self.assertGreaterEqual(hits, 120, "повторные блоки должны попадать в кеш")
 
     def test_skips_reports_code_identifiers(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         login = "alice" + "." + "ivanov"
         skips: list[str] = []
         scan.detect(f'package main\nvar x = "{login}"', policy, code=True, skips=skips)
@@ -169,13 +169,13 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(skips, [login], "кеш тоже должен отдавать пропуски")
 
     def test_huge_text_is_not_cached(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         scan.detect("x" * (scan._CACHE_TEXT_LIMIT + 1), policy)
         self.assertEqual(len(scan._CACHE), 0)
 
 class RedactionTests(unittest.TestCase):
     def test_secret_is_not_restored(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         pseudonymizer = Pseudonymizer.from_key_file("state/secret.key")
         secret = "api_key=sk-live-" + "A" * 24  # gitleaks:allow
         masked, table = scan.mask_text(secret, policy, pseudonymizer)
@@ -185,7 +185,7 @@ class RedactionTests(unittest.TestCase):
         self.assertEqual(table, {})  # значение не должно попасть в таблицу разворота
 
     def test_person_is_restored(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         pseudonymizer = Pseudonymizer.from_key_file("state/secret.key")
         masked, table = scan.mask_text("Клиент Иванов Иван Иванович", policy, pseudonymizer)
         self.assertTrue(table)
@@ -193,14 +193,14 @@ class RedactionTests(unittest.TestCase):
 
 class CodeContextTests(unittest.TestCase):
     def test_selectors_not_masked_in_code(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         code = "package p\n\nfunc f() {\n    y := ledger.Current\n    z := v1.Marshal(y)\n}\n"
         self.assertNotIn("user", {f.klass for f in scan.detect(code, policy, code=True)})
 
     def test_code_flag_changes_cache_key(self) -> None:
         # Результаты для `code` и прозы могут совпасть, но флаг обязан попадать
         # в ключ кеша: иначе ответ для кода отдаётся на прозаический текст.
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         text = "package p\n\nfunc f() { y := store.NewStore }"
         scan._CACHE.clear()
         scan.detect(text, policy)
@@ -209,7 +209,7 @@ class CodeContextTests(unittest.TestCase):
 
 
     def test_go_condition_is_code(self) -> None:
-        policy = load_policy()
+        policy = load_policy(support.source_policy())
         self.assertTrue(scan.looks_like_code("if reverses != nil {"))
         text = "if reverses != nil {\n    y := store.NewStore\n}"
         self.assertNotIn("user", {f.klass for f in scan.detect(text, policy, code=True)})

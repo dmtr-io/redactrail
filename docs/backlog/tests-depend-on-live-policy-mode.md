@@ -2,6 +2,9 @@
 worth: maybe
 where: tests/support.py:source_policy
 added: 2026-12-14
+moved: 2026-12-19
+wiki: Память/Беклог/redactrail/tests-depend-on-live-policy-mode
+fixed: 2026-12-19
 ---
 
 # Полный набор тестов зависит от режима живого policy.json

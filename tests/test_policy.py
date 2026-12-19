@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import unittest
 
+from tests import support
 from redactrail import policy as policy_module
 from redactrail.policy import Policy, load_policy, policy_from_dict
 
 
 class DefaultPolicyTests(unittest.TestCase):
     def test_repository_policy_loads(self) -> None:
-        loaded = load_policy()
+        loaded = load_policy(support.source_policy())
         self.assertEqual(loaded.mode, "strict")
         self.assertTrue(loaded.source and loaded.source.endswith(("policy.json", "policy.example.json")))
+
+    def test_tests_use_public_example_with_blocked_attachments(self) -> None:
+        self.assertEqual(support.source_policy().name, "policy.example.json")
+        loaded = load_policy(support.source_policy())
+        self.assertEqual(loaded.mode, "strict")
+        self.assertEqual(loaded.action_for("image"), "block")
+        self.assertEqual(loaded.action_for("document"), "block")
 
     def test_builtin_defaults(self) -> None:
         builtin = Policy()
@@ -78,7 +86,7 @@ class PolicyBehaviourTests(unittest.TestCase):
         self.assertFalse(custom.is_block("private_key"))
 
     def test_with_mode_keeps_rules(self) -> None:
-        original = load_policy()
+        original = load_policy(support.source_policy())
         audit = original.with_mode("audit")
         self.assertEqual(audit.mode, "audit")
         self.assertEqual(audit.actions, original.actions)
@@ -86,7 +94,7 @@ class PolicyBehaviourTests(unittest.TestCase):
         self.assertEqual(audit.allow, original.allow)
 
     def test_allow_rule_covers_classes(self) -> None:
-        loaded = load_policy()
+        loaded = load_policy(support.source_policy())
         by_name = {rule.name: rule for rule in loaded.allow}
         self.assertTrue(by_name["guid"].covers("person"))
         self.assertFalse(by_name["url"].covers("email"))

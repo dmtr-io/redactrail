@@ -238,6 +238,100 @@ def _synthetic_secret_token(value: str) -> bool:
     return any(marker in low for marker in _SYNTHETIC_TOKEN_MARKERS)
 
 
+_PASSWORD_MATCH = re.compile(
+    r"(?is)^\s*(?:password|passwd|pwd|пароль)\b[ \t]*[:=][ \t]*[\"']?(.*?)[\"']?\s*$"
+)
+_ASSIGNMENT_TAIL = re.compile(
+    r"(?i)[a-z0-9_.-]{0,40}?(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|"
+    r"client[_-]?secret|auth[_-]?key|auth[_-]?token|token|secret|password|passwd|pwd|пароль)"
+    r"[ \t]*[:=][ \t]*[\"']?$"
+)
+_PROSE_WORD = re.compile(r"[A-Za-zА-Яа-яЁё]+")
+_CODE_WORDS = frozenset(
+    {
+        "const", "let", "var", "export", "default", "public", "private", "protected",
+        "static", "readonly", "final", "val", "def", "local", "set", "global",
+        "declare", "my", "our", "async", "await", "return", "function", "class",
+        "new", "using", "import", "from", "package", "func", "type", "struct",
+    }
+)
+
+
+def _synthetic_secret_assign(finding: Finding) -> bool:
+    """Присваивание заведомо учебного значения с меткой (`test`, `wrong`, …)."""
+    match = _PASSWORD_MATCH.match(finding.value)
+    value = match.group(1) if match else finding.value.strip("\"'`")
+    return bool(value) and _synthetic_secret_token(value)
+
+
+def _line_prefix(text: str, position: int) -> str:
+    return text[text.rfind("\n", 0, position) + 1:position]
+
+
+def _prose_before_key(prefix: str) -> bool:
+    """Перед словом-ключом идёт обычный текст, а не объявление или синтаксис кода."""
+    raw = prefix.rstrip()
+    if not raw:
+        return False
+    stripped = raw
+    opening = "«„“\"'`([{<"
+    while stripped and stripped[-1] in opening:
+        stripped = stripped[:-1].rstrip()
+    if not stripped:
+        return False
+    if stripped[-1] in ">»”":
+        return True
+    if stripped == raw and not prefix[-1].isspace():
+        return False
+    words = _PROSE_WORD.findall(stripped)
+    if not words or words[-1].casefold() in _CODE_WORDS:
+        return False
+    return True
+
+
+def _prose_secret_assign(text: str, finding: Finding) -> bool:
+    """Прозаическая фраза со словом «пароль», а не присваивание в коде или конфиге.
+
+    В JSX-тексте, Markdown и обычном сообщении модель может написать
+    «Временный пароль: …» как часть предложения. Это не литерал конфигурации:
+    в исходящем запросе значение маскируется, но правку и историю не блокирует.
+    Присваивание в начале строки, после `const`/`let`/… или в объекте остаётся
+    настоящим секретом.
+    """
+    prefix = _line_prefix(text, finding.start)
+    if _PASSWORD_MATCH.match(finding.value):
+        before_key = prefix
+    else:
+        tail = _ASSIGNMENT_TAIL.search(prefix)
+        if tail is None:
+            return False
+        before_key = prefix[: tail.start()]
+    return _prose_before_key(before_key)
+
+
+def _synthetic_pem(value: str) -> bool:
+    """PEM-заглушка: длинные повторы или слишком бедный алфавит тела ключа."""
+    normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+    lines = [line.strip() for line in normalized.splitlines()]
+    body = "".join(
+        line for line in lines[1:] if line and not line.startswith("-----") and ":" not in line
+    )
+    payload = "".join(body.split())
+    if len(payload) < 16:
+        return False
+    if len(set(payload)) <= 8:
+        return True
+    run = 1
+    best = 1
+    for index in range(1, len(payload)):
+        if payload[index] == payload[index - 1]:
+            run += 1
+            best = max(best, run)
+        else:
+            run = 1
+    return best >= 16
+
+
 def _quoted_span(text: str, position: int) -> tuple[int, int, str] | None:
     """Границы строкового литерала на этой строке, внутри которого стоит позиция."""
     line_start = text.rfind("\n", 0, position) + 1
@@ -278,13 +372,16 @@ def _secret_example(text: str, finding: Finding) -> bool:
         return False
     if entities.inside_fence(text, finding.start):
         return True
+    if finding.klass == "secret_assign":
+        if _synthetic_secret_assign(finding) or _prose_secret_assign(text, finding):
+            return True
+    if finding.klass == "private_key":
+        return _synthetic_pem(finding.value)
     span = _quoted_span(text, finding.start)
     if span is None:
         return False
     if finding.klass == "secret_token":
         return _synthetic_secret_token(finding.value)
-    if finding.klass == "private_key":
-        return False
     opened = span[0]
     if _ASSIGNMENT_KEY.match(text[finding.start:finding.end]):
         return True
@@ -729,8 +826,9 @@ class Sanitizer:
                         where,
                         finding,
                         note=(
-                            "секрет уже в истории — начните новый чат "
-                            "или удалите его из контекста"
+                            "секрет уже в истории — начните новый чат, удалите "
+                            "его из контекста или почините историю: "
+                            "python -m redactrail.repair --session <файл> --redact-secrets"
                         ),
                     )
         maskable = [f for f in findings if not self.policy.is_block(f.klass)]

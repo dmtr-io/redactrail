@@ -368,7 +368,8 @@ class SseRestorer:
                 "type": "restore_error",
                 "message": (
                 "ответ содержит неразвёрнутый токен в tool_use — удалите его "
-                "из контекста или начните новый чат"
+                "из контекста, начните новый чат или почините историю: "
+                "python -m redactrail.repair --session <файл>"
             ),
             },
         }
@@ -834,7 +835,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 502,
                 "restore",
                 "ответ содержит неразвёрнутый токен в tool_use — удалите его "
-                "из контекста или начните новый чат",
+                "из контекста, начните новый чат или почините историю: "
+                "python -m redactrail.repair --session <файл>",
             )
             return
         if strict and unresolved_in_source_content(restored):
@@ -845,7 +847,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 502,
                 "restore",
                 "ответ содержит неразвёрнутый токен в tool_use — удалите его "
-                "из контекста или начните новый чат",
+                "из контекста, начните новый чат или почините историю: "
+                "python -m redactrail.repair --session <файл>",
             )
             return
         if mode == "marker" and leftover:

@@ -32,7 +32,7 @@ def tearDownModule() -> None:
 def make_sanitizer(mode: str = "strict", on_block=None) -> Sanitizer:
     assert _SCRATCH_PATH is not None
     pseudonymizer = Pseudonymizer.from_key_file(_SCRATCH_PATH / "secret.key")
-    base = load_policy()
+    base = load_policy(support.source_policy())
     # [[P_4939D9FFD4]] настройки: живой policy.json меняется из админки, тесты — нет.
     actions = {**base.actions, "image": "block", "document": "block"}
     policy = replace(base, actions=actions).with_mode(mode)
@@ -768,6 +768,197 @@ class BlockingTests(unittest.TestCase):
                 )
             )
         self.assertEqual(ctx.exception.klass, "secret_assign")
+
+    def test_russian_prose_password_in_jsx_is_masked_not_blocked(self) -> None:
+        prose = "Временный " + "пароль" + ": Qwerty123, чтобы не забыть"
+        jsx = "export default function Page() { return <p>" + prose + "</p>; }\n"
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write",
+                                "input": {"path": "src/app/profile/page.tsx", "content": jsx},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["content"]
+        self.assertNotIn("Qwerty123", out)
+        self.assertIn("[[SA_", out)
+
+    def test_password_example_in_wiki_create_content_is_masked_not_blocked(self) -> None:
+        prose = (
+            "Фраза «Временный " + "пароль" + ": Qwerty123, чтобы не забыть» "
+            "в обычном тексте даёт secret_assign."
+        )
+        args = {
+            "path": "Память/Беклог/redactrail/example",
+            "title": "Пример страницы",
+            "content": prose,
+            "tags": ["память"],
+            "publish": True,
+        }
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "mcp__wikijs__wiki_create",
+                                "input": args,
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["content"]
+        self.assertNotIn("Qwerty123", out)
+        self.assertIn("[[SA_", out)
+
+    def test_helper_script_synthetic_password_literal_is_masked_not_blocked(self) -> None:
+        content = "const admin" + "Pass" + "word = '" + "wrong-Parity-Pass" + "';\n"
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write",
+                                "input": {"path": ".tools/parity-run.mjs", "content": content},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["content"]
+        self.assertNotEqual(out, content)
+        self.assertNotIn("wrong-Parity-Pass", out)
+        self.assertIn("[[SA_", out)
+
+    def test_helper_script_real_looking_password_literal_is_blocked(self) -> None:
+        content = "const admin" + "Pass" + "word = '" + "AbCdEfGh-IjKlMnOp" + "';\n"
+        with self.assertRaises(BlockedRequest) as ctx:
+            make_sanitizer().sanitize(
+                payload(
+                    messages=[
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "write",
+                                    "input": {"path": ".tools/parity-run.mjs", "content": content},
+                                }
+                            ],
+                        }
+                    ]
+                )
+            )
+        self.assertEqual(ctx.exception.klass, "secret_assign")
+
+    def test_pem_construction_expression_in_pwsh_is_not_private_key(self) -> None:
+        command = (
+            '$pem = "-----" + "BEGIN PRIVATE KEY-----\\n" + "A" * 64 + '
+            '"\\n" + "-----" + "END PRIVATE KEY-----"\n'
+        )
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "pwsh",
+                                "input": {"command": command},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        self.assertEqual(result.payload["messages"][0]["content"][0]["input"]["command"], command)
+
+    def test_synthetic_pem_fixture_in_tmp_script_is_masked_not_blocked(self) -> None:
+        pem = (
+            "-----" + "BEGIN PRIVATE KEY-----\n"
+            + "A" * 64
+            + "\n-----"
+            + "END PRIVATE KEY-----"
+        )
+        content = 'EXAMPLE = """' + pem + '"""\n'
+        result = make_sanitizer().sanitize(
+            payload(
+                messages=[
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "write",
+                                "input": {"path": "tmp/apply_tests.py", "content": content},
+                            }
+                        ],
+                    }
+                ]
+            )
+        )
+        out = result.payload["messages"][0]["content"][0]["input"]["content"]
+        self.assertNotEqual(out, content)
+        self.assertNotIn("A" * 64, out)
+        self.assertIn("[[KEY_", out)
+
+    def test_high_entropy_private_key_literal_is_still_blocked(self) -> None:
+        body = (
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA"
+            + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/" * 2
+        )
+        pem = (
+            "-----" + "BEGIN PRIVATE KEY-----\n"
+            + body[:64]
+            + "\n"
+            + body[64:]
+            + "\n-----"
+            + "END PRIVATE KEY-----"
+        )
+        content = 'KEY = """' + pem + '"""\n'
+        with self.assertRaises(BlockedRequest) as ctx:
+            make_sanitizer().sanitize(
+                payload(
+                    messages=[
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "write",
+                                    "input": {"path": "tmp/apply_tests.py", "content": content},
+                                }
+                            ],
+                        }
+                    ]
+                )
+            )
+        self.assertEqual(ctx.exception.klass, "private_key")
 
     def test_marker_is_masked(self) -> None:
         instance = make_sanitizer()

@@ -2,6 +2,9 @@
 worth: maybe
 where: redactrail/policy.py:request.blocked_block_types
 added: 2026-12-14
+moved: 2026-12-19
+wiki: Память/Беклог/redactrail/image-attachments-block-chat
+fixed: 2026-12-19
 ---
 
 # Вложения-изображения блокируют чат (осозначенное ограничение)
